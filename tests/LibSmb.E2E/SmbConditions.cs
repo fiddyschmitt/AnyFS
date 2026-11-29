@@ -49,6 +49,7 @@ public static class SmbConditions
         new("slow_lookup_holds_up_nothing", null, SlowLookupHoldsUpNothing),
         new("slow_open_holds_up_nothing", null, SlowOpenHoldsUpNothing),
         new("long_read_outlasts_the_client", null, LongReadOutlastsTheClient),
+        new("unanswered_source_is_an_unreachable_host", null, UnansweredSource),
         new("second_share_isolation", null, SecondShare),
         new("wrong_credentials_refused", null, BadCredentials),
         new("readonly_share", null, ReadOnlyShare),
@@ -689,6 +690,50 @@ public static class SmbConditions
     /// for every client: macOS's client, reading a 64 KiB file, sent three of its four reads at once and held the fourth
     /// back until the slow READ was answered (its read-ahead, as it seems), while the server answered each the moment it came.
     /// </summary>
+    /// <summary>
+    /// A source that does not answer (the slow source's unavailable/: a file whose reads fail, one whose open fails, a folder
+    /// whose listing fails) is an unreachable host to the client, STATUS_HOST_UNREACHABLE: "Host is down" on Linux, "No route
+    /// to host" on macOS, "The network location cannot be reached" on Windows. It was STATUS_UNSUCCESSFUL, "Invalid argument"
+    /// on a Mac, and the folder was shown empty (the review of 21-Nov-2026, C6). Each failure comes back at once, and the
+    /// client carries on: a small file not yet read reads right after, so nothing was waited on, tried again or reconnected.
+    /// </summary>
+    private static void UnansweredSource(SmbPair p)
+    {
+        var mount = p.NewMount("smbslow", "U");
+        var held = SmbOps.Join(p.C, mount.Root!, AnyFsHost.HeldFolder);
+        string At(params string[] parts) => SmbOps.Join(p.C, held, parts);
+        var said = p.ClientOs switch { "macos" => "No route to host", "windows" => "The network location cannot be reached", _ => "Host is down" };
+        string Read(string path) => p.C.IsWindows ? $"[void][IO.File]::ReadAllBytes({SmbOps.Q(p.C, path)})" : $"cat {SmbOps.Q(p.C, path)} > /dev/null";
+        string List(string path) => p.C.IsWindows ? $"[void][IO.Directory]::GetFileSystemEntries({SmbOps.Q(p.C, path)})" : $"ls -A1 {SmbOps.Q(p.C, path)}";
+        var tried = 0;
+        foreach (var (what, command) in new[]
+        {
+            ("a read", Read(At("unavailable", "read.bin"))),
+            ("an open", Read(At("unavailable", "open.bin"))),
+            ("a listing", List(At("unavailable", "folder"))),
+        })
+        {
+            var sw = Stopwatch.StartNew();
+            var r = SmbOps.Run(p.C, command, 180);
+            var took = sw.ElapsedMilliseconds;
+
+            // in one line: PowerShell wraps its error to the console's width, inside the words as it comes
+            var output = string.Join(' ', r.Output.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+            p.Check(!r.Ok, $"{what} through the share succeeded: {SmbOps.Tail(output, 300)}");
+            p.Check(output.Contains(said, StringComparison.OrdinalIgnoreCase), $"{what}: the client said \"{SmbOps.Tail(output, 400)}\", not \"{said}\"");
+            p.Check(took < 30_000, $"{what} took {took} ms to fail: the client held on to it");
+
+            // a small file of quick/ not read before, so its bytes come over the wire and not from the client's cache
+            var quick = At("quick", $"q{++tried:D2}.txt");
+            sw.Restart();
+            var hash = SmbOps.TryHash(p.C, quick);
+            p.Check(hash.Ok && hash.Output.Trim().Equals(AnyFsHost.HeldSha256(4), StringComparison.OrdinalIgnoreCase), $"after {what}, {quick}: {SmbOps.Tail(hash.Output.Trim(), 200)}");
+            p.Check(sw.ElapsedMilliseconds < 10_000, $"after {what}, {quick} took {sw.ElapsedMilliseconds} ms");
+            var gist = output.IndexOf(said, StringComparison.OrdinalIgnoreCase) is var at and >= 0 ? output.Substring(Math.Max(0, at - 60), Math.Min(output.Length - Math.Max(0, at - 60), 160)) : SmbOps.Tail(output, 160);
+            Console.WriteLine($"[smb] {p.ClientOs}: {what} failed in {took} ms with \"{gist}\"; then {quick} in {sw.ElapsedMilliseconds} ms");
+        }
+    }
+
     private static void SlowReadHoldsUpNothing(SmbPair p) => SlowCallHoldsUpNothing(p, SlowCall.Read);
 
     /// <summary>

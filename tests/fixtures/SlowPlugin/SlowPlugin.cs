@@ -28,6 +28,8 @@ public sealed class SlowSettings
 /// <item>slowdirs/: every listing of one of its folders waits (five small files each);</item>
 /// <item>slowstat/: every lookup of one of its files waits (an open asks more than once);</item>
 /// <item>slowopen/: every open of one of its files waits;</item>
+/// <item>unavailable/: does not answer, as a source whose upstream is out of reach: every read of read.bin, every open of
+/// open.bin and every listing of folder/ fails at once with <see cref="VfsError.Unavailable"/>;</item>
 /// <item>quick.bin and quick/ answer at once.</item>
 /// </list>
 /// The E2E tests make one slow call and meanwhile list and read the quick ones through the same mount: those must come
@@ -81,7 +83,7 @@ public sealed class SlowSource(SlowSettings settings) : SourceBase
     /// <summary>The small files' size: quick/'s and a slow folder's.</summary>
     private const int SmallBytes = 4;
     private static readonly DateTimeOffset Time = new(2026, 11, 13, 0, 0, 0, TimeSpan.Zero);
-    private static readonly string[] Folders = ["quick", "slow", "long", "slowdirs", "slowstat", "slowopen"];
+    private static readonly string[] Folders = ["quick", "slow", "long", "slowdirs", "slowstat", "slowopen", "unavailable"];
     private byte[] _slow = [];
     private readonly byte[] _quick = SlowPlugin.Content(QuickBytes);
 
@@ -98,6 +100,9 @@ public sealed class SlowSource(SlowSettings settings) : SourceBase
         LongFile,
         SlowToFindFile,
         SlowToOpenFile,
+        UnansweredFile,
+        UnopenedFile,
+        UnansweredFolder,
     }
 
     private TimeSpan Delay => TimeSpan.FromSeconds(settings.DelaySeconds);
@@ -105,7 +110,7 @@ public sealed class SlowSource(SlowSettings settings) : SourceBase
     protected override Task OnInitialiseAsync(CancellationToken ct)
     {
         _slow = SlowPlugin.Content(Math.Max(1, settings.SlowKiB) << 10);
-        Counters.Set(2 + QuickFiles + SlowFiles + LongFiles + SlowToFindFiles + SlowToOpenFiles + (SlowFolders * QuickFiles), Folders.Length + SlowFolders, EnumerationState.Complete);
+        Counters.Set(2 + QuickFiles + SlowFiles + LongFiles + SlowToFindFiles + SlowToOpenFiles + (SlowFolders * QuickFiles) + 2, Folders.Length + SlowFolders + 1, EnumerationState.Complete);
         Logger.LogInformation("lab-slow source: slow files of {KiB} KiB; a slow call answers after {Delay} s, a read in long/ after {Long} s", settings.SlowKiB, settings.DelaySeconds, settings.LongDelaySeconds);
         return Task.CompletedTask;
     }
@@ -145,6 +150,13 @@ public sealed class SlowSource(SlowSettings settings) : SourceBase
                 }
 
                 break;
+            case Kind.Folder when path == "unavailable":
+                yield return VfsEntry.File("read.bin", _slow.Length, Time);
+                yield return VfsEntry.File("open.bin", _slow.Length, Time);
+                yield return VfsEntry.Directory("folder", Time);
+                break;
+            case Kind.UnansweredFolder:
+                throw Unanswered(path);
             case Kind.Folder:
                 var (count, first, name, isFolder, length) = path switch
                 {
@@ -191,6 +203,10 @@ public sealed class SlowSource(SlowSettings settings) : SourceBase
             case Kind.SlowToOpenFile:
                 await Task.Delay(Delay, ct).ConfigureAwait(false);
                 return new BytesVfsFile(_slow);
+            case Kind.UnansweredFile:
+                return new UnansweredFile(_slow.Length, path);
+            case Kind.UnopenedFile:
+                throw Unanswered(path);
             case Kind.None:
                 throw VfsException.NotFound(path);
             default:
@@ -202,7 +218,7 @@ public sealed class SlowSource(SlowSettings settings) : SourceBase
     {
         Kind.None => null,
         Kind.Root => VfsEntry.Directory(""),
-        Kind.Folder or Kind.SlowFolder => VfsEntry.Directory(name, Time),
+        Kind.Folder or Kind.SlowFolder or Kind.UnansweredFolder => VfsEntry.Directory(name, Time),
         Kind.QuickFile => VfsEntry.File(name, _quick.Length, Time),
         Kind.SmallFile => VfsEntry.File(name, SmallBytes, Time),
         _ => VfsEntry.File(name, _slow.Length, Time),
@@ -224,6 +240,9 @@ public sealed class SlowSource(SlowSettings settings) : SourceBase
         {
             "slow.bin" => Kind.SlowFile,
             "quick.bin" => Kind.QuickFile,
+            "unavailable/read.bin" => Kind.UnansweredFile,
+            "unavailable/open.bin" => Kind.UnopenedFile,
+            "unavailable/folder" => Kind.UnansweredFolder,
             _ when IsNumbered(path, "quick/q", ".txt", QuickFiles, 1, 2) => Kind.SmallFile,
             _ when IsNumbered(path, "slow/s", ".bin", SlowFiles - 1, 0) => Kind.SlowFile,
             _ when IsNumbered(path, "long/g", ".bin", LongFiles - 1, 0) => Kind.LongFile,
@@ -254,6 +273,26 @@ public sealed class SlowSource(SlowSettings settings) : SourceBase
         }
 
         return int.TryParse(digits, out var n) && n >= first && n <= last;
+    }
+
+    /// <summary>What a source whose upstream is out of reach says, at once.</summary>
+    private static VfsException Unanswered(string path) => VfsException.Unavailable($"the lab's slow source: {path} does not answer, on purpose");
+
+    /// <summary>A file of unavailable/ that opens, and whose every read with data to give fails as a source out of reach does.</summary>
+    private sealed class UnansweredFile(int length, string path) : IVfsFile
+    {
+        public long Length => length;
+
+        public ValueTask<int> ReadAsync(long offset, Memory<byte> buffer, CancellationToken ct)
+            => offset < length && buffer.Length > 0 ? throw Unanswered(path) : ValueTask.FromResult(0);
+
+        public ValueTask WriteAsync(long offset, ReadOnlyMemory<byte> data, CancellationToken ct) => throw VfsException.NotSupported("writing");
+
+        public ValueTask SetLengthAsync(long length, CancellationToken ct) => throw VfsException.NotSupported("writing");
+
+        public ValueTask FlushAsync(CancellationToken ct) => ValueTask.CompletedTask;
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     /// <summary>A slow file: every read with data to give waits first, as a cold fetch does (a read at the end answers at once); cancelling it cancels the wait.</summary>
