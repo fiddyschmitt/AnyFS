@@ -602,7 +602,22 @@ public sealed class AnyFsHost : IDisposable
 
     public StatusSnapshot? Status()
     {
-        var json = Host.DownloadText(Sftp(StatusFile));
+        // status.json is replaced every two seconds, written beside it and moved over it. On Windows an open that meets the
+        // move fails, an SFTP "Failure" that ended CountsReachTheFixture on 29-Nov-2026: such a read is tried again
+        string? json;
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                json = Host.DownloadText(Sftp(StatusFile));
+                break;
+            }
+            catch (Renci.SshNet.Common.SftpException) when (attempt < 5)
+            {
+                Thread.Sleep(300);
+            }
+        }
+
         if (string.IsNullOrWhiteSpace(json))
         {
             return null;
