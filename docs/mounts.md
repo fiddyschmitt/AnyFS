@@ -151,7 +151,9 @@ Mounted at the folder you choose (`~/anyfs/<collection>` by default, created if 
 libfuse3; install the `fuse3` package. The mount is yours alone unless `/etc/fuse.conf` contains
 `user_allow_other`, in which case **Visible to other users** works and the tile says so otherwise.
 A mount left behind by a crash is unmounted on the next start; stopping the mount unmounts it.
-A source that does not answer is "Host is down", as Linux's own client says of the SMB mount.
+A source that does not answer is "Host is down" to an open or a folder's listing, as Linux's own
+client says of the SMB mount. A read that fails after the open is an "Input/output error": the
+kernel reads through its page cache, which keeps no more of a failed read than that.
 macOS is not offered FUSE (spec 8.3): use SMB there.
 
 ## WebDAV (all OSes)

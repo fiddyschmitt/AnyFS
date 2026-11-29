@@ -20,7 +20,8 @@ internal sealed class FuseFileSystem(IVirtualFileSystem fs, uint uid, uint gid, 
     private static readonly PosixResult NotEmpty = new(39); // ENOTEMPTY
 
     // a source that does not answer: what Linux's own SMB client makes of the SMB mount's STATUS_HOST_UNREACHABLE, so
-    // both mounts say the same; it was EIO, "Input/output error" (the review of 21-Nov-2026, C6)
+    // both mounts say the same; it was EIO, "Input/output error" (the review of 21-Nov-2026, C6). A read that fails
+    // after its open reaches the program as EIO all the same: the kernel's page cache keeps no more of it than that
     private static readonly PosixResult HostDown = new(112); // EHOSTDOWN, "Host is down"
     private const PosixFileMode DirectoryBase = PosixFileMode.Directory | PosixFileMode.OwnerRead | PosixFileMode.OwnerExecute | PosixFileMode.GroupReadExecute | PosixFileMode.OthersReadExecute;
     private const PosixFileMode FileBase = PosixFileMode.Regular | PosixFileMode.OwnerRead | PosixFileMode.GroupRead | PosixFileMode.OthersRead;

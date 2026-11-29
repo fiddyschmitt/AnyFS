@@ -86,8 +86,10 @@ public class FuseMountTests
     }
 
     /// <summary>
-    /// A source that does not answer is "Host is down" through FUSE, to an open, a read and a folder's listing, as Linux's
-    /// own SMB client says of the SMB mount. It was a plain I/O error (the review of 21-Nov-2026, C6). The mount carries on.
+    /// A source that does not answer is "Host is down" through FUSE, to an open and a folder's listing, as Linux's own SMB
+    /// client says of the SMB mount. It was a plain I/O error (the review of 21-Nov-2026, C6). A read that fails after its
+    /// open still is one: the kernel reads a file through its page cache, which keeps of a failed read only that it failed
+    /// (its iomap path, CI's Ubuntu), so the program gets EIO whatever the mount answered. The mount carries on.
     /// </summary>
     [TestMethod]
     public async Task ASourceThatDoesNotAnswerIsAHostThatIsDownOnLinux()
@@ -121,7 +123,6 @@ public class FuseMountTests
         foreach (var (what, act) in new (string, Action)[]
         {
             ("an open", () => File.ReadAllText(Path.Combine(root, "readme.txt"))),
-            ("a read", () => File.ReadAllText(Path.Combine(root, "medium.bin"))),
             ("a listing", () => Directory.GetFileSystemEntries(Path.Combine(root, "docs"))),
         })
         {
@@ -129,6 +130,10 @@ public class FuseMountTests
             Assert.AreEqual(112, failure.HResult, $"{what}: EHOSTDOWN, not {failure.HResult}: {failure.Message}");
             StringAssert.Contains(failure.Message, "Host is down", what);
         }
+
+        // EIO from the page cache, or EHOSTDOWN from a kernel whose FUSE still hands a read's error on
+        var read = Assert.ThrowsExactly<IOException>(() => File.ReadAllText(Path.Combine(root, "medium.bin")), "a read");
+        Assert.IsTrue(read.HResult is 5 or 112, $"a read: {read.HResult}: {read.Message}");
 
         Assert.AreEqual("quick", File.ReadAllText(Path.Combine(root, "quick.txt")), "the mount carries on");
     }
