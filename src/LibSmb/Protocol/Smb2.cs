@@ -116,6 +116,7 @@ internal static class Status
     public const uint FileClosed = 0xC0000128;
     public const uint UserSessionDeleted = 0xC0000203;
     public const uint NotFound = 0xC0000225;
+    public const uint HostUnreachable = 0xC000023D;
     public const uint DiskFull = 0xC000007F;
 
     /// <summary>A warning or an error: the client takes the response as failed.</summary>

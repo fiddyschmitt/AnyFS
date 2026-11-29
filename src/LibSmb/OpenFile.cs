@@ -138,6 +138,12 @@ internal static class Errors
             SmbFileSystemError.SharingViolation => Status.SharingViolation,
             SmbFileSystemError.DiskFull => Status.DiskFull,
             SmbFileSystemError.NotSupported => Status.NotSupported,
+
+            // STATUS_HOST_UNREACHABLE, of the codes a client takes for its own request alone: STATUS_NETWORK_UNREACHABLE
+            // has Windows' client wait on the request for over a minute, STATUS_DEVICE_NOT_READY is a plain I/O error to
+            // Linux and "try again" to a Mac, which some programs do at once and on, and STATUS_IO_TIMEOUT is "try again"
+            // to Linux, whose client reconnects after five of them
+            SmbFileSystemError.Unavailable => Status.HostUnreachable,
             _ => Cause(e) is { } io ? StatusOfIo(io) : Status.Unsuccessful,
         },
         FileNotFoundException => Status.ObjectNameNotFound,

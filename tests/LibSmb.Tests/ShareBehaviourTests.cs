@@ -373,6 +373,82 @@ public class ShareBehaviourTests
         }
     }
 
+    /// <summary>
+    /// What holds the files not answering (<see cref="SmbFileSystemError.Unavailable"/>) is STATUS_HOST_UNREACHABLE, to an
+    /// open and to a folder's listing and lookups alike: shown empty, such a folder was taken for one whose files had gone,
+    /// and a name looked up in it for one that isn't there. A folder that cannot be listed for another reason is still
+    /// empty, as the Windows shell's copy needs.
+    /// </summary>
+    [TestMethod]
+    public async Task AFolderWhoseStoreDoesNotAnswerIsUnreachableNotEmpty()
+    {
+        var dir = Dir();
+        foreach (var folder in new[] { "remote", "denied" })
+        {
+            Directory.CreateDirectory(Path.Combine(dir, folder));
+            await File.WriteAllTextAsync(Path.Combine(dir, folder, "a.txt"), "a");
+        }
+
+        var server = Track(SmbServer.Start(new SmbServerOptions { EndPoint = new(System.Net.IPAddress.Loopback, 0) }, [new SmbShare("data", new UnansweredFileSystem(new LocalFileSystem(dir)))]));
+        var c = Connection(server);
+        var tree = TreeIdOf(await HandleAsync(c, Head(Command.TreeConnect), TreeConnectSeg("data")));
+        Assert.AreEqual(Status.HostUnreachable, StatusOf(await HandleAsync(c, Head(Command.Create, tree), CreateSeg("remote/a.txt"))), "an open");
+
+        async Task<uint> Query(string folder, string pattern)
+        {
+            var (status, reply) = await c.QueryDirectoryAsync(QueryDirectoryBody(DirHandle(c, server, folder), FileInfoClass.IdBothDirectory, 0x01, pattern), None);
+            reply.Dispose();
+            return status;
+        }
+
+        Assert.AreEqual(Status.HostUnreachable, await Query("remote", "*"), "a listing");
+        Assert.AreEqual(Status.HostUnreachable, await Query("remote", "a.txt"), "a lookup by name");
+        Assert.AreEqual(Status.NoMoreFiles, await Query("denied", "*"), "a folder denied for another reason is shown empty, as before");
+        Assert.AreEqual(Status.Success, await Query("", "*"), "the rest carries on");
+    }
+
+    /// <summary>A file system of which remote/ does not answer, beyond its own name, and denied/ cannot be listed.</summary>
+    private sealed class UnansweredFileSystem(ISmbFileSystem inner) : ISmbFileSystem
+    {
+        public bool CaseInsensitive => inner.CaseInsensitive;
+
+        private static SmbFileSystemException Unanswered(string path) => new(SmbFileSystemError.Unavailable, $"{path}: the store did not answer");
+
+        public ValueTask<SmbEntry?> StatAsync(string path, CancellationToken cancellationToken)
+            => path.StartsWith("remote/", StringComparison.Ordinal) ? throw Unanswered(path) : inner.StatAsync(path, cancellationToken);
+
+        public async IAsyncEnumerable<SmbEntry> ListAsync(string path, [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            if (path == "remote")
+            {
+                throw Unanswered(path);
+            }
+
+            if (path == "denied")
+            {
+                throw new SmbFileSystemException(SmbFileSystemError.AccessDenied, "denied");
+            }
+
+            await foreach (var entry in inner.ListAsync(path, cancellationToken))
+            {
+                yield return entry;
+            }
+        }
+
+        public ValueTask<ISmbFile> OpenAsync(string path, SmbOpenMode mode, CancellationToken cancellationToken)
+            => path.StartsWith("remote/", StringComparison.Ordinal) ? throw Unanswered(path) : inner.OpenAsync(path, mode, cancellationToken);
+
+        public ValueTask CreateDirectoryAsync(string path, CancellationToken cancellationToken) => inner.CreateDirectoryAsync(path, cancellationToken);
+
+        public ValueTask DeleteAsync(string path, CancellationToken cancellationToken) => inner.DeleteAsync(path, cancellationToken);
+
+        public ValueTask RenameAsync(string fromPath, string toPath, bool replace, CancellationToken cancellationToken) => inner.RenameAsync(fromPath, toPath, replace, cancellationToken);
+
+        public ValueTask SetTimesAsync(string path, DateTimeOffset? created, DateTimeOffset? modified, CancellationToken cancellationToken) => inner.SetTimesAsync(path, created, modified, cancellationToken);
+
+        public ValueTask<SmbSpace?> GetSpaceAsync(CancellationToken cancellationToken) => inner.GetSpaceAsync(cancellationToken);
+    }
+
     /// <summary>A file system that counts the calls made of it.</summary>
     private sealed class CountingFileSystem(ISmbFileSystem inner) : ISmbFileSystem
     {

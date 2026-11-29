@@ -149,6 +149,12 @@ public enum SmbFileSystemError
 
     /// <summary>Not something this file system does (STATUS_NOT_SUPPORTED).</summary>
     NotSupported,
+
+    /// <summary>
+    /// What holds the files does not answer, or is not there yet (STATUS_HOST_UNREACHABLE), a listing too: clients say the
+    /// place cannot be reached, "Host is down" on Linux and "No route to host" on macOS, and carry on with everything else.
+    /// </summary>
+    Unavailable,
 }
 
 /// <summary>A failure of an <see cref="ISmbFileSystem"/> operation, with its kind.</summary>

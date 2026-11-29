@@ -55,6 +55,11 @@ internal sealed partial class SmbConnection
                 }
                 catch (Exception ex) when (IsFileSystemFailure(ex))
                 {
+                    // what does not answer has not said there is no such name
+                    if (Unanswered(ex))
+                    {
+                        return (Errors.StatusOf(ex), Reply.Error());
+                    }
                 }
 
                 open.DirectoryEntries = entry is null ? [] : [entry];
@@ -77,6 +82,13 @@ internal sealed partial class SmbConnection
                 }
                 catch (Exception ex) when (IsFileSystemFailure(ex))
                 {
+                    // A directory whose file system does not answer is said so: shown empty, it was taken for one whose
+                    // files had gone, by a person and by a tool mirroring the share, which emptied its copy
+                    if (Unanswered(ex))
+                    {
+                        return (Errors.StatusOf(ex), Reply.Error());
+                    }
+
                     // A directory that cannot be listed (held by another process, denied) must not fail the request
                     // with a generic error: the Windows shell's copy gives up on a whole recursive copy when its scan
                     // meets STATUS_UNSUCCESSFUL. Shown empty, it is skipped and the rest goes on.

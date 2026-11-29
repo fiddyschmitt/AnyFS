@@ -22,6 +22,10 @@ dotnet add package LibSmb
   cancellation token, and the request is answered STATUS_CANCELLED. A call that gives up by itself with an
   `OperationCanceledException` (a time-out) fails its command with STATUS_IO_TIMEOUT, also inside a compound chain,
   and the connection carries on.
+- A file system whose store does not answer says so with `SmbFileSystemError.Unavailable`, which fails the request
+  with STATUS_HOST_UNREACHABLE, a directory's listing and a lookup by name too: "The network location cannot be
+  reached" on Windows, "Host is down" on Linux, "No route to host" on macOS, and each client carries on with the rest.
+  A directory that cannot be listed for another reason is answered as empty, so the Windows shell's copy goes on.
 - Apple's SMB2 extensions: macOS gets each directory entry's access, mode and Finder facts in the listing itself.
 - A lookup by name is one stat, not a listing filtered.
 - Read-only shares, and files that are read-only themselves.

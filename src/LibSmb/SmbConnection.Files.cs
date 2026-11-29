@@ -569,4 +569,7 @@ internal sealed partial class SmbConnection
 
         return true;
     }
+
+    /// <summary>A failure that says what holds the files does not answer (<see cref="SmbFileSystemError.Unavailable"/>): no listing or lookup may pass it off as an answer.</summary>
+    private static bool Unanswered(Exception ex) => ex is SmbFileSystemException { Error: SmbFileSystemError.Unavailable };
 }
