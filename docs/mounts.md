@@ -123,10 +123,13 @@ closes (SharePoint uploads it then); on one whose writes land as they are made n
   and anyfs maps it while the mount runs (`net use X: \\<host>\<collection> /TCPPORT:1445 ...`),
   Open opens the letter (which Explorer shows at once, unlike a new UNC server name), and the
   mapping is removed when the mount stops. A letter already in use by something else leaves the
-  mount yellow with the reason; the UNC path still works. A guest share gets no letter where
-  Windows blocks guest logons (the default on Pro and Enterprise), said at once rather than after
-  `net use`'s twenty-second refusal: give the share a user and password. The box only appears on
-  Windows.
+  mount yellow with the reason; the UNC path still works. A letter Windows itself refuses is tried
+  again until it is had, after 10 s, 30 s, 1 min and then every 5 min, the mount yellow meanwhile:
+  once a file has been deleted through the letter, Windows holds on to the server for a few seconds
+  to a minute or more after the mount stops, so a restart or a settings edit meets it. A guest
+  share gets no letter where Windows blocks guest logons (the default on Pro and Enterprise), said
+  at once rather than after `net use`'s twenty-second refusal: give the share a user and password.
+  The box only appears on Windows.
 - **Linux**: `sudo mount -t cifs //<host>/<collection> /mnt/<collection> -o port=1445,vers=3.0,user=<user>`
   (Open shows the line with a Copy button).
 - **macOS**: Finder → Go → Connect to Server, `smb://<user>@<host>:1445/<collection>`, which Open

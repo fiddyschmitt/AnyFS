@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using AnyFS.Sdk;
 using Microsoft.Extensions.Logging;
 
@@ -142,15 +143,31 @@ public sealed record SmbCredentialsView(string? User, string? Password, bool Gue
 
 internal sealed class SmbMount(SmbMountSettings settings, ICollectionInfo collection) : IMount
 {
+    // a mount's own schedule when its start failed (spec 6.4), for a letter Windows refused
+    private static readonly TimeSpan[] LetterSchedule = [TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(5)];
+
     private ISharedLease<SmbHost>? _lease;
     private string? _registeredName;
     private Action<string>? _onDied;
     private string? _mappedLetter;
     private ILogger? _logger;
 
+    // the tries of a letter Windows refused as the mount started, and what stops them
+    private CancellationTokenSource? _letterStopped;
+    private Task? _letterTries;
+
     public IReadOnlyList<AccessPath> AccessPaths { get; private set; } = [];
 
     public MountOpenAction? OpenAction { get; private set; }
+
+    /// <summary>How long after a refusal of the letter it is tried again, by how many refusals there have been. Overridable for tests.</summary>
+    internal Func<int, TimeSpan> LetterRetryDelay { get; init; } = refusals => LetterSchedule[Math.Min(refusals, LetterSchedule.Length - 1)];
+
+    /// <summary>What maps the letter: net use, or for a test a stand-in that refuses as Windows does, which Windows itself does only now and then.</summary>
+    internal LetterMapping MapLetter { get; init; } = (letter, unc, arguments, guest, logger, ct)
+        => OperatingSystem.IsWindows() ? WindowsDriveMapping.MapAsync(letter, unc, arguments, guest, logger, ct) : throw new PlatformNotSupportedException();
+
+    internal delegate Task<WindowsDriveMapping.Outcome> LetterMapping(string letter, string unc, IReadOnlyList<string> arguments, bool guest, ILogger logger, CancellationToken ct);
 
     public async Task StartAsync(IVirtualFileSystem fs, IMountContext context, CancellationToken ct)
     {
@@ -192,6 +209,7 @@ internal sealed class SmbMount(SmbMountSettings settings, ICollectionInfo collec
         var view = new SmbCredentialsView(credentials.User, null, credentials.Guest);
         var unc = $@"\\{host}\{collection.Name}";
         var paths = new List<AccessPath>();
+        (string Letter, IReadOnlyList<string> Arguments, string Refusal)? triedAgain = null;
         if (OperatingSystem.IsWindows())
         {
             var letter = DriveLetter.Normalise(settings.DriveLetter);
@@ -206,12 +224,23 @@ internal sealed class SmbMount(SmbMountSettings settings, ICollectionInfo collec
             {
                 // the letter is mapped now, while the mount runs, and removed in StopAsync; a letter that can't be had
                 // leaves the mount usable through the UNC path with a yellow note (the runner keeps a note made during start)
-                var outcome = await WindowsDriveMapping.MapAsync(letter, unc, SmbMountProvider.WindowsConnectArguments(unc, settings.Port, withPassword, letter), credentials.Guest, context.Logger, ct).ConfigureAwait(false);
+                var arguments = SmbMountProvider.WindowsConnectArguments(unc, settings.Port, withPassword, letter);
+                var outcome = await MapLetter(letter, unc, arguments, credentials.Guest, context.Logger, ct).ConfigureAwait(false);
                 if (outcome.Success)
                 {
                     _mappedLetter = letter;
                     paths.Insert(1, new AccessPath("Drive", DriveLetter.Root(letter)));
                     OpenAction = new MountOpenAction.FileManager(DriveLetter.Root(letter));
+                }
+                else if (outcome.MayPass)
+                {
+                    // Windows refuses a letter of a server for a few seconds to a minute or more after one of it went
+                    // with a file deleted through it, as a restart or a settings edit brings, and this mount stayed on the
+                    // UNC path until it was started again (N39, 29-Nov-2026). The letter is tried again until it is had
+                    triedAgain = (letter, arguments, outcome.Message);
+                    var delay = LetterRetryDelay(0);
+                    context.Logger.LogWarning("{Message} It is tried again in {Delay}, and the UNC path serves meanwhile.", outcome.Message, Describe(delay));
+                    context.ReportHealth(ComponentHealth.Degraded, TriedAgain(outcome.Message, delay));
                 }
                 else
                 {
@@ -235,10 +264,111 @@ internal sealed class SmbMount(SmbMountSettings settings, ICollectionInfo collec
         }
 
         AccessPaths = paths;
+
+        // once the paths are in place: a try that maps the letter adds the drive to them
+        if (triedAgain is { } letterToTry && OperatingSystem.IsWindows())
+        {
+            TryLetterLater(letterToTry.Letter, unc, letterToTry.Arguments, credentials.Guest, context, letterToTry.Refusal);
+        }
     }
+
+    [SupportedOSPlatform("windows")]
+    private void TryLetterLater(string letter, string unc, IReadOnlyList<string> arguments, bool guest, IMountContext context, string refusal)
+    {
+        _letterStopped = new CancellationTokenSource();
+        var stopped = _letterStopped.Token;
+        _letterTries = Task.Run(() => MapLaterAsync(letter, unc, arguments, guest, context, refusal, stopped), CancellationToken.None);
+    }
+
+    /// <summary>
+    /// The letter's tries after the start's, each after its wait, until one maps it, it is taken by something else, or the
+    /// mount stops. A net use under way is let finish: one cut short could leave the letter mapped and no one to remove it.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    private async Task MapLaterAsync(string letter, string unc, IReadOnlyList<string> arguments, bool guest, IMountContext context, string refusal, CancellationToken stopped)
+    {
+        var said = refusal;
+        for (var refusals = 1; ; refusals++)
+        {
+            try
+            {
+                await Task.Delay(LetterRetryDelay(refusals - 1), stopped).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            WindowsDriveMapping.Outcome outcome;
+            try
+            {
+                outcome = await MapLetter(letter, unc, arguments, guest, context.Logger, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                outcome = new WindowsDriveMapping.Outcome(false, $"Mapping {letter}: failed: {ex.Message}", MayPass: true);
+            }
+
+            if (outcome.Success)
+            {
+                // the stop that waits for this try removes what it mapped
+                _mappedLetter = letter;
+                if (stopped.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                var paths = AccessPaths.ToList();
+                paths.Insert(Math.Min(1, paths.Count), new AccessPath("Drive", DriveLetter.Root(letter)));
+                AccessPaths = paths;
+                OpenAction = new MountOpenAction.FileManager(DriveLetter.Root(letter));
+                context.ReportHealth(ComponentHealth.Ready);
+                return;
+            }
+
+            if (stopped.IsCancellationRequested)
+            {
+                return;
+            }
+
+            if (!outcome.MayPass)
+            {
+                context.ReportHealth(ComponentHealth.Degraded, outcome.Message);
+                return;
+            }
+
+            // said once: Windows refuses the same way at every try until it lets go
+            var delay = LetterRetryDelay(refusals);
+            context.Logger.Log(outcome.Message == said ? LogLevel.Debug : LogLevel.Warning, "{Message} That was try {Try}; the next is in {Delay}.", outcome.Message, refusals + 1, Describe(delay));
+            said = outcome.Message;
+            context.ReportHealth(ComponentHealth.Degraded, TriedAgain(outcome.Message, delay));
+        }
+    }
+
+    private static string TriedAgain(string refusal, TimeSpan delay) => $"{refusal} The UNC path still works, and the letter is tried again in {Describe(delay)}.";
+
+    private static string Describe(TimeSpan delay) => delay.TotalMinutes >= 1 ? $"{delay.TotalMinutes:0} min" : $"{delay.TotalSeconds:0} s";
 
     public async Task StopAsync(CancellationToken ct)
     {
+        // the letter's tries first: none may map it behind this stop, and what one under way maps is removed below
+        if (_letterStopped is not null)
+        {
+            await _letterStopped.CancelAsync().ConfigureAwait(false);
+            try
+            {
+                await _letterTries!.ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning(ex, "the tries of the drive letter ended with a failure");
+            }
+
+            _letterStopped.Dispose();
+            _letterStopped = null;
+            _letterTries = null;
+        }
+
         if (_mappedLetter is not null && OperatingSystem.IsWindows())
         {
             await WindowsDriveMapping.UnmapAsync(_mappedLetter, _logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance).ConfigureAwait(false);

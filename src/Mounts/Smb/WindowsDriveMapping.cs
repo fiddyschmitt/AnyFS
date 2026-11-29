@@ -10,7 +10,7 @@ namespace AnyFS.Mounts.Smb;
 /// The opt-in drive letter of an SMB mount on Windows: <c>net use X: \\host\collection /TCPPORT:port</c> once the
 /// server is up (Windows 11 24H2+ takes the port that way), <c>net use X: /delete</c> when the mount stops. A letter
 /// left pointing at our share by a crash is taken back; one in use by anything else is refused, and the mount carries
-/// on with the UNC path and a yellow note.
+/// on with the UNC path and a yellow note. One net use refused is tried again by the mount.
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal static partial class WindowsDriveMapping
@@ -19,7 +19,12 @@ internal static partial class WindowsDriveMapping
     private const int ErrorMoreData = 234;
     private static readonly TimeSpan NetUseTimeout = TimeSpan.FromSeconds(60);
 
-    public sealed record Outcome(bool Success, string Message);
+    /// <summary>
+    /// What came of a mapping. <paramref name="MayPass"/> when net use itself refused it: Windows refuses a letter of a
+    /// server for a few seconds to a minute or more after one of it went with a file deleted through it (N39), and a try
+    /// later may have it. A letter taken by something else, or a guest share Windows blocks, waits for the person.
+    /// </summary>
+    public sealed record Outcome(bool Success, string Message, bool MayPass = false);
 
     /// <summary>
     /// Maps <paramref name="letter"/> with the given <c>net use</c> arguments (<see cref="SmbMountProvider.WindowsConnectArguments"/>
@@ -57,7 +62,7 @@ internal static partial class WindowsDriveMapping
             return new Outcome(true, "");
         }
 
-        return new Outcome(false, $"Mapping {device} failed: {Gist(output, code)} The UNC path still works.");
+        return new Outcome(false, $"Mapping {device} failed: {Gist(output, code)}", MayPass: true);
     }
 
     public static async Task UnmapAsync(string letter, ILogger logger)

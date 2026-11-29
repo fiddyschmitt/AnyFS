@@ -44,11 +44,18 @@ public sealed class TestMountContext : IMountContext, IMountStatsSink, IDisposab
 
     public int ActiveConnections => Volatile.Read(ref _connections);
 
+    /// <summary>What the mount has said of its health. A mount may say it from a task of its own: read it under a lock of the list.</summary>
     public List<(ComponentHealth Health, string? Detail)> HealthReports { get; } = [];
 
     public int SharedCount => _shared.Count;
 
-    public void ReportHealth(ComponentHealth health, string? detail = null) => HealthReports.Add((health, detail));
+    public void ReportHealth(ComponentHealth health, string? detail = null)
+    {
+        lock (HealthReports)
+        {
+            HealthReports.Add((health, detail));
+        }
+    }
 
     public Task<ISharedLease<T>> AcquireSharedAsync<T>(string key, Func<CancellationToken, Task<T>> factory, CancellationToken ct)
         where T : class, IAsyncDisposable

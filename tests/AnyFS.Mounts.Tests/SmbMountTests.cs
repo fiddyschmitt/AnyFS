@@ -304,45 +304,21 @@ public class SmbMountTests
             return;
         }
 
-        var letter = "ZYXWVUTSRQPONMLKJIHGFED".Select(c => c.ToString()).FirstOrDefault(l => !Directory.Exists(l + @":\") && WindowsDriveMapping.CurrentTarget(l + ":") is null);
+        var letter = FreeLetter();
         if (letter is null)
         {
             Assert.Inconclusive("no free drive letter");
+            return;
         }
 
         var source = Tree();
-        var provider = new SmbMountProvider();
-        var settings = (SmbMountSettings)provider.CreateDefaultSettings(new Collection("work"));
-        settings.User = User;
-        settings.Password = Password;
-        settings.DriveLetter = letter;
         var vfs = await VfsAsync(source);
 
-        // Windows keeps its connection to localhost a minute or more after a letter goes, and refuses a mapping of it
-        // meanwhile ("Multiple connections ... by the same user", then "The network name cannot be found"): run again soon
-        // after itself, this test failed (N39). It waits that out now, trying every fifteen seconds
-        IMount mount;
-        TestMountContext context;
-        var waited = System.Diagnostics.Stopwatch.StartNew();
-        while (true)
-        {
-            settings.Port = FreePort();
-            mount = provider.CreateMount(settings, new Collection("work"));
-            context = new TestMountContext("work", "smb");
-            await mount.StartAsync(vfs, context, CancellationToken.None);
-            if (context.HealthReports.Count == 0 || waited.Elapsed > TimeSpan.FromMinutes(3) || !context.HealthReports.All(h => h.Detail?.StartsWith($"Mapping {letter}: failed", StringComparison.Ordinal) == true))
-            {
-                break;
-            }
-
-            Console.WriteLine($"[test] {context.HealthReports.Last().Detail} ({waited.Elapsed.TotalSeconds:N0} s): Windows' connection from before, waited out");
-            await mount.StopAsync(CancellationToken.None);
-            await mount.DisposeAsync();
-            await Task.Delay(TimeSpan.FromSeconds(15));
-        }
-
-        _cleanup.Add(mount);
-        Assert.AreEqual(0, context.HealthReports.Count, string.Join(" | ", context.HealthReports.Select(h => h.Detail)));
+        // Windows holds on to a server for a few seconds to a minute or more after a letter of it goes, once a file was
+        // deleted through it, and refuses a mapping of it meanwhile: run again soon after itself, this test failed (N39).
+        // The mount waits that out itself now, its letter tried again until it is had
+        var (mount, context) = await LetteredAsync(vfs, letter);
+        Assert.IsTrue(await HasItsLetterAsync(mount, context, letter), Told(context));
         Assert.IsTrue(mount.AccessPaths.Any(p => p.Value == letter + @":\"), string.Join(" | ", mount.AccessPaths.Select(p => p.Value)));
         Assert.IsInstanceOfType<MountOpenAction.FileManager>(mount.OpenAction);
         Assert.AreEqual(letter + @":\", ((MountOpenAction.FileManager)mount.OpenAction!).Path);
@@ -385,6 +361,141 @@ public class SmbMountTests
         Assert.IsNull(WindowsDriveMapping.CurrentTarget(letter + ":"), "the letter is gone once the mount stops");
     }
 
+    /// <summary>
+    /// A letter Windows refuses as the mount starts is tried again until it is had. Once a file has been deleted through a
+    /// letter, Windows refuses a mapping of that server for a few seconds to a minute or more after the letter goes, as a
+    /// restart or a settings edit brings, and such a mount stayed on the UNC path until it was started again (29-Nov-2026).
+    /// Windows does so only now and then (a probe: five deletes in five, here one test run in three), so the refusals are a
+    /// stand-in's, in Windows' words, and the letter is then mapped by net use itself. Meanwhile the tile says what Windows
+    /// said and that the letter is tried again. A stop during a try waits for it and removes what it mapped; a letter taken
+    /// by something else as it waits is not tried again.
+    /// </summary>
+    [TestMethod]
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    public async Task ALetterWindowsRefusesIsTriedAgainUntilItIsHad()
+    {
+        if (!OperatingSystem.IsWindows() || Environment.OSVersion.Version.Build < 26100)
+        {
+            Assert.Inconclusive("net use /TCPPORT needs Windows 11 24H2");
+            return;
+        }
+
+        var letter = FreeLetter();
+        if (letter is null)
+        {
+            Assert.Inconclusive("no free drive letter");
+            return;
+        }
+
+        var vfs = await VfsAsync(Tree());
+        var root = letter + @":\";
+        var refused = $"Mapping {letter}: failed: Multiple connections to a server or shared resource by the same user, using more than one user name, are not allowed. Disconnect all previous connections to the server or shared resource and try again.";
+        var refusal = Task.FromResult(new WindowsDriveMapping.Outcome(false, refused, MayPass: true));
+
+        // refused at the start and at the first try, then had: the tile says so meanwhile, and Open connects the UNC path
+        var tries = 0;
+        var (mount, context) = await LetteredAsync(vfs, letter, (l, unc, arguments, guest, logger, ct) => Interlocked.Increment(ref tries) <= 2 ? refusal : WindowsDriveMapping.MapAsync(l, unc, arguments, guest, logger, ct));
+        CollectionAssert.AreEqual(new[] { (ComponentHealth.Degraded, (string?)$"{refused} The UNC path still works, and the letter is tried again in 2 s.") }, Said(context));
+        Assert.IsFalse(mount.AccessPaths.Any(p => p.Label == "Drive"));
+        Assert.IsInstanceOfType<MountOpenAction.Command>(mount.OpenAction);
+        Assert.IsTrue(await HasItsLetterAsync(mount, context, letter), Told(context));
+        Assert.IsGreaterThanOrEqualTo(3, Volatile.Read(ref tries));
+        Assert.AreEqual(ComponentHealth.Ready, Said(context)[^1].Health, "the tile well again");
+        Assert.AreEqual(root, ((MountOpenAction.FileManager)mount.OpenAction!).Path, "Open opens the letter");
+        Assert.AreEqual("hello readme", File.ReadAllText(Path.Combine(root, "readme.txt")));
+        await mount.StopAsync(CancellationToken.None);
+        Assert.IsNull(WindowsDriveMapping.CurrentTarget(letter + ":"), "the letter a try had is removed with the mount");
+
+        // a stop during a try waits for it, and removes what it mapped
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        WindowsDriveMapping.Outcome? mapped = null;
+        var calls = 0;
+        var (stopped, _) = await LetteredAsync(vfs, letter, async (l, unc, arguments, guest, logger, ct) =>
+        {
+            if (Interlocked.Increment(ref calls) == 1)
+            {
+                return await refusal;
+            }
+
+            entered.TrySetResult();
+            await release.Task;
+            return mapped = await WindowsDriveMapping.MapAsync(l, unc, arguments, guest, logger, ct);
+        });
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        var stopping = stopped.StopAsync(CancellationToken.None);
+        await Task.Delay(500);
+        Assert.IsFalse(stopping.IsCompleted, "the stop waits for the try under way");
+        release.SetResult();
+        await stopping;
+        Assert.IsTrue(mapped?.Success, mapped?.Message);
+        Assert.IsNull(WindowsDriveMapping.CurrentTarget(letter + ":"), "what the try mapped is removed with the mount");
+
+        // a letter taken by something else as it waits is said, and not tried again
+        var takenTries = 0;
+        var taken = $"{letter}: is already mapped to \\\\elsewhere\\share; choose another letter or disconnect it.";
+        var (waits, waitsContext) = await LetteredAsync(vfs, letter, (_, _, _, _, _, _) => Interlocked.Increment(ref takenTries) == 1 ? refusal : Task.FromResult(new WindowsDriveMapping.Outcome(false, taken)));
+        await Task.Delay(4 * LetterRetry);
+        Assert.AreEqual(2, Volatile.Read(ref takenTries), "not tried again");
+        Assert.AreEqual((ComponentHealth.Degraded, (string?)taken), Said(waitsContext)[^1]);
+        await waits.StopAsync(CancellationToken.None);
+    }
+
+    // the drive letters a test may take: R is the rigs' never to use
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static string? FreeLetter() => "ZYXWVUTSQPONMLKJIHGFED".Select(c => c.ToString()).FirstOrDefault(l => !Directory.Exists(l + @":\") && WindowsDriveMapping.CurrentTarget(l + ":") is null);
+
+    private static readonly TimeSpan LetterRetry = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// The collection mounted over SMB with a drive letter on a free port, its letter tried again every two seconds while it
+    /// is refused: by Windows, or by <paramref name="mapping"/> in place of net use.
+    /// </summary>
+    private async Task<(SmbMount Mount, TestMountContext Context)> LetteredAsync(IVirtualFileSystem fs, string letter, SmbMount.LetterMapping? mapping = null)
+    {
+        var settings = new SmbMountSettings { User = User, Password = Password, DriveLetter = letter, Port = FreePort() };
+        var mount = mapping is null
+            ? new SmbMount(settings, new Collection("work")) { LetterRetryDelay = _ => LetterRetry }
+            : new SmbMount(settings, new Collection("work")) { LetterRetryDelay = _ => LetterRetry, MapLetter = mapping };
+        var context = new TestMountContext("work", "smb");
+        _cleanup.Add(mount);
+        await mount.StartAsync(fs, context, CancellationToken.None);
+        return (mount, context);
+    }
+
+    /// <summary>What a mount has said of its health so far: its letter's tries say it from a task of their own.</summary>
+    private static (ComponentHealth Health, string? Detail)[] Said(TestMountContext context)
+    {
+        lock (context.HealthReports)
+        {
+            return [.. context.HealthReports];
+        }
+    }
+
+    private static string Told(TestMountContext context) => string.Join(" | ", Said(context).Select(h => $"{h.Health}: {h.Detail}"));
+
+    /// <summary>Whether the mount has its letter, and says it is well, within the three minutes Windows is given to let go of one before.</summary>
+    private static async Task<bool> HasItsLetterAsync(IMount mount, TestMountContext context, string letter)
+    {
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        while (!mount.AccessPaths.Any(p => p.Value == letter + @":\") || Said(context) is [.., (not ComponentHealth.Ready, _)])
+        {
+            if (waited.Elapsed > TimeSpan.FromMinutes(3))
+            {
+                return false;
+            }
+
+            await Task.Delay(250);
+        }
+
+        if (Said(context).Length > 0)
+        {
+            Console.WriteLine($"[test] {letter}: had after {waited.Elapsed.TotalSeconds:N0} s of waiting, {Said(context).Count(h => h.Health == ComponentHealth.Degraded)} refusals: {Told(context)}");
+        }
+
+        return true;
+    }
+
     /// <summary>A guest share gets no letter where Windows blocks guest logons, and anyfs says so at once (net use would take twenty seconds to).</summary>
     [TestMethod]
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
@@ -398,6 +509,7 @@ public class SmbMountTests
 
         var outcome = await WindowsDriveMapping.MapAsync("Q", @"\\localhost\nothing", ["use", "Q:", @"\\localhost\nothing", "/TCPPORT:1"], guest: true, NullLogger.Instance, CancellationToken.None);
         Assert.IsFalse(outcome.Success);
+        Assert.IsFalse(outcome.MayPass, "a policy is not tried again: it waits for the person");
         StringAssert.Contains(outcome.Message, "guest");
         StringAssert.Contains(outcome.Message, "user name and password");
     }
