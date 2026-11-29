@@ -111,6 +111,11 @@ first, and is deleted whatever its close does. A file a client was still writing
 went is given up too: half a file is no file. Both matter on a source that stores a file when it
 closes (SharePoint uploads it then); on one whose writes land as they are made nothing changes.
 
+A source that does not answer is an unreachable host to the client, for a file and for a folder's
+listing: "The network location cannot be reached" on Windows, "Host is down" on Linux, "No route
+to host" on a Mac. Nothing else on the share waits for it. A folder that cannot be listed for
+another reason is shown empty, so that a copy of the tree from Windows goes on past it.
+
 - **Windows 11 24H2+**: a port other than 445 needs the device-less
   `net use \\<host>\<collection> /TCPPORT:1445 /USER:<user>` once per session (no drive
   letter: it just registers the port for that server); afterwards `\\<host>\<collection>` is a
@@ -146,6 +151,7 @@ Mounted at the folder you choose (`~/anyfs/<collection>` by default, created if 
 libfuse3; install the `fuse3` package. The mount is yours alone unless `/etc/fuse.conf` contains
 `user_allow_other`, in which case **Visible to other users** works and the tile says so otherwise.
 A mount left behind by a crash is unmounted on the next start; stopping the mount unmounts it.
+A source that does not answer is "Host is down", as Linux's own client says of the SMB mount.
 macOS is not offered FUSE (spec 8.3): use SMB there.
 
 ## WebDAV (all OSes)

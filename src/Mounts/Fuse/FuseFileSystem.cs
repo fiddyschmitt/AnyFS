@@ -18,6 +18,10 @@ namespace AnyFS.Mounts.Fuse;
 internal sealed class FuseFileSystem(IVirtualFileSystem fs, uint uid, uint gid, ILogger logger) : IFuseOperations
 {
     private static readonly PosixResult NotEmpty = new(39); // ENOTEMPTY
+
+    // a source that does not answer: what Linux's own SMB client makes of the SMB mount's STATUS_HOST_UNREACHABLE, so
+    // both mounts say the same; it was EIO, "Input/output error" (the review of 21-Nov-2026, C6)
+    private static readonly PosixResult HostDown = new(112); // EHOSTDOWN, "Host is down"
     private const PosixFileMode DirectoryBase = PosixFileMode.Directory | PosixFileMode.OwnerRead | PosixFileMode.OwnerExecute | PosixFileMode.GroupReadExecute | PosixFileMode.OthersReadExecute;
     private const PosixFileMode FileBase = PosixFileMode.Regular | PosixFileMode.OwnerRead | PosixFileMode.GroupRead | PosixFileMode.OthersRead;
 
@@ -475,6 +479,7 @@ internal sealed class FuseFileSystem(IVirtualFileSystem fs, uint uid, uint gid, 
         VfsError.AccessDenied => PosixResult.EACCES,
         VfsError.InvalidPath => PosixResult.EINVAL,
         VfsError.NotSupported => PosixResult.ENOTSUP,
+        VfsError.Unavailable => HostDown,
         _ => PosixResult.EIO,
     };
 

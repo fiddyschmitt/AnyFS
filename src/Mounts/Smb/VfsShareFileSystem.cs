@@ -139,6 +139,7 @@ internal sealed class VfsShareFileSystem(IVirtualFileSystem fs, IMountStatsSink 
         VfsError.AccessDenied => SmbFileSystemError.AccessDenied,
         VfsError.InvalidPath => SmbFileSystemError.InvalidName,
         VfsError.NotSupported => SmbFileSystemError.NotSupported,
+        VfsError.Unavailable => SmbFileSystemError.Unavailable,
         _ => SmbFileSystemError.Failed,
     }, ex.Message, ex);
 

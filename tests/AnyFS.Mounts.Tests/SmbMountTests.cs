@@ -552,6 +552,47 @@ public class SmbMountTests
     }
 
     /// <summary>
+    /// A source that does not answer is an unreachable host over SMB (STATUS_HOST_UNREACHABLE): "The network location cannot
+    /// be reached" on Windows, "Host is down" on Linux, "No route to host" on a Mac. It was STATUS_UNSUCCESSFUL, which
+    /// Windows calls "A device attached to the system is not functioning" and a Mac "Invalid argument"; and a folder it
+    /// could not list was shown empty, which a person takes for a folder whose files are gone and a tool mirroring the
+    /// share for one to empty (the review of 21-Nov-2026, C6). A folder that cannot be listed for another reason is still
+    /// shown empty, as the Windows shell's copy needs, and the share carries on.
+    /// </summary>
+    [TestMethod]
+    public async Task ASourceThatDoesNotAnswerIsAnUnreachableHost()
+    {
+        const uint HostUnreachable = 0xC000023D;
+        var source = new MemorySource()
+            .AddFile("readme.txt", "hello readme")
+            .AddFile("medium.bin", Medium)
+            .AddFile("docs/a.txt", "aaa")
+            .AddFile("locked/b.txt", "bbb");
+        var unanswered = VfsException.Unavailable("the source did not answer");
+        var faulty = new Faulty(await VfsAsync(source), (op, path, _) => (op, path) switch
+        {
+            ("open", "readme.txt") or ("read", "medium.bin") or ("list", "docs") or ("stat", "docs/gone.txt") => unanswered,
+            ("list", "locked") => VfsException.AccessDenied("locked"),
+            _ => null,
+        });
+        var (_, _, port) = await MountAsync(faulty);
+        var (client, tree) = await ConnectAsync(port);
+
+        Assert.AreEqual(HostUnreachable, (await client.CreateAsync(tree, "readme.txt")).Status, "an open");
+        var medium = await client.OpenAsync(tree, "medium.bin");
+        Assert.AreEqual(HostUnreachable, (await client.ReadRawAsync(tree, medium, 0, 4096)).Status, "a read");
+        (await client.CloseAsync(tree, medium)).EnsureSuccess();
+
+        var docs = await client.OpenAsync(tree, "docs", options: CreateOptions.DirectoryFile);
+        Assert.AreEqual(HostUnreachable, (await client.SendAsync(Command.QueryDirectory, SmbTestClient.QueryDirectoryBody(docs, "gone.txt", flags: QueryDirectoryFlags.RestartScans), tree)).Status, "a lookup by name, not a file that isn't there");
+        Assert.AreEqual(HostUnreachable, (await client.SendAsync(Command.QueryDirectory, SmbTestClient.QueryDirectoryBody(docs, flags: QueryDirectoryFlags.RestartScans), tree)).Status, "a listing, not an empty folder");
+        (await client.CloseAsync(tree, docs)).EnsureSuccess();
+
+        CollectionAssert.AreEqual(Array.Empty<string>(), await client.ListAsync(tree, "locked"), "a folder refused for another reason is shown empty, as before");
+        Assert.AreEqual("aaa", Encoding.UTF8.GetString(await ReadAsync(client, tree, "docs/a.txt")), "the share carries on");
+    }
+
+    /// <summary>
     /// A file deleted as it closes (SMB's delete-on-close, which is how Explorer drops the part of a copy it cancels) is
     /// given up, not kept first: its close kept what was written, which on a source that uploads at the close uploaded
     /// the part and then deleted it. And the delete follows whatever the close does: a close that failed skipped it, so

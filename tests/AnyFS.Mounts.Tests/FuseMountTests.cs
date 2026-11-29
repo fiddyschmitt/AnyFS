@@ -84,4 +84,52 @@ public class FuseMountTests
         await mount.StopAsync(CancellationToken.None);
         Assert.AreEqual(0, Directory.GetFileSystemEntries(root).Length, "unmounted: the empty folder is back");
     }
+
+    /// <summary>
+    /// A source that does not answer is "Host is down" through FUSE, to an open, a read and a folder's listing, as Linux's
+    /// own SMB client says of the SMB mount. It was a plain I/O error (the review of 21-Nov-2026, C6). The mount carries on.
+    /// </summary>
+    [TestMethod]
+    public async Task ASourceThatDoesNotAnswerIsAHostThatIsDownOnLinux()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            Assert.Inconclusive("FUSE is Linux only");
+        }
+
+        var provider = new FuseMountProvider();
+        if (provider.UnavailableReason is { } reason)
+        {
+            Assert.Inconclusive(reason);
+        }
+
+        var name = "anyfs-test-" + Guid.NewGuid().ToString("N")[..8];
+        var source = new MemorySource().AddFile("readme.txt", "hello readme").AddFile("medium.bin", "medium").AddFile("docs/a.txt", "aaa").AddFile("quick.txt", "quick");
+        await source.InitialiseAsync(new TestSourceContext(name), CancellationToken.None);
+        var unanswered = VfsException.Unavailable("the source did not answer");
+        var faulty = new Faulty(new SingleSourceVfs(source, name), (op, path, _) => (op, path) switch
+        {
+            ("open", "readme.txt") or ("read", "medium.bin") or ("list", "docs") => unanswered,
+            _ => null,
+        });
+        var settings = new FuseMountSettings { MountPoint = Path.Combine(Path.GetTempPath(), name), AllowOther = false };
+        var mount = provider.CreateMount(settings, new Collection(name));
+        await mount.StartAsync(faulty, new TestMountContext(name, "fuse"), CancellationToken.None);
+        _cleanup.Add(mount);
+        var root = mount.AccessPaths.Single().Value;
+
+        foreach (var (what, act) in new (string, Action)[]
+        {
+            ("an open", () => File.ReadAllText(Path.Combine(root, "readme.txt"))),
+            ("a read", () => File.ReadAllText(Path.Combine(root, "medium.bin"))),
+            ("a listing", () => Directory.GetFileSystemEntries(Path.Combine(root, "docs"))),
+        })
+        {
+            var failure = Assert.ThrowsExactly<IOException>(act, what);
+            Assert.AreEqual(112, failure.HResult, $"{what}: EHOSTDOWN, not {failure.HResult}: {failure.Message}");
+            StringAssert.Contains(failure.Message, "Host is down", what);
+        }
+
+        Assert.AreEqual("quick", File.ReadAllText(Path.Combine(root, "quick.txt")), "the mount carries on");
+    }
 }
