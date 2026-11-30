@@ -2,6 +2,8 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using AnyFS.Sdk;
+using AnyFS.Sources.Common;
+using AnyFS.Sources.Microsoft365;
 using AnyFS.Sources.Teams;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -144,6 +146,101 @@ public class TeamsRestTests
         await rest.MessagesAsync("19:chat", 50, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
         await structure.WaitAsync(TimeSpan.FromSeconds(10));
         CollectionAssert.AreEqual(new[] { "agg.test", "chat.test", "agg.test" }, service.Asked.ToArray());
+    }
+
+    // --- SharePoint's and Graph's requests at Microsoft 365's pace (the review of 21-Nov-2026, R10's last part) ---------
+
+    /// <summary>
+    /// A file's bytes are SharePoint's, and go at the pace the SharePoint source keeps to for the tenant. Teams asked as
+    /// fast as its walk made the requests, with no pace at all.
+    /// </summary>
+    [TestMethod]
+    public async Task SharePointsRequestsGoAtTheTenantsPace()
+    {
+        // one at once, and one more each second: the third of three goes two seconds after the first
+        const string Tenant = "r10pace.sharepoint.com";
+        RequestPace.Use(Tenant, new RequestPace(burst: 1, perSecond: 1));
+        var service = new Scripted((_, _) => new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([1, 2, 3]) });
+        await using var rest = Over(service, concurrency: 8);
+
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var files = await Task.WhenAll(Enumerable.Range(1, 3).Select(n => rest.ContentAsync($"https://{Tenant}/_layouts/15/download.aspx?UniqueId={n}&tempauth=SECRET", 0, CancellationToken.None)));
+        var took = clock.Elapsed;
+        foreach (var file in files)
+        {
+            file.Dispose();
+        }
+
+        Assert.AreEqual(3, service.Calls);
+        Assert.IsTrue(took >= TimeSpan.FromSeconds(1.5), $"three requests of a tenant that takes one a second went in {took.TotalMilliseconds:N0} ms");
+    }
+
+    /// <summary>
+    /// A wait SharePoint asks for holds SharePoint's requests, the SharePoint source's of the tenant with them, and none
+    /// of Teams' own services: it held every call of the chat service too, and told the SharePoint source nothing.
+    /// </summary>
+    [TestMethod]
+    public async Task AWaitSharePointAsksForIsSharePointsAndNotTeamsOwn()
+    {
+        const string Tenant = "r10hold.sharepoint.com";
+        var service = new Scripted((request, _) =>
+        {
+            if (request.RequestUri!.Host != Tenant)
+            {
+                return Json(HttpStatusCode.OK, request.RequestUri.Host == "agg.test" ? Teams : """{"messages":[],"_metadata":{}}""");
+            }
+
+            var busy = Json(HttpStatusCode.TooManyRequests, "{}");
+            busy.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(30));
+            return busy;
+        });
+        await using var rest = Over(service);
+        using var given = new CancellationTokenSource();
+        var file = rest.ContentAsync($"https://{Tenant}/_layouts/15/download.aspx?UniqueId=1&tempauth=SECRET", 0, given.Token);
+
+        // the tenant's pace is the one the SharePoint source asks for by the host
+        var tenant = MicrosoftPace.ForHost(Tenant)!;
+        var until = DateTime.UtcNow.AddSeconds(20);
+        while (tenant.HeldFor(null) == TimeSpan.Zero && DateTime.UtcNow < until)
+        {
+            await Task.Delay(20);
+        }
+
+        Assert.IsTrue(tenant.HeldFor(null) > TimeSpan.FromSeconds(20), $"the tenant is held for {tenant.HeldFor(null).TotalSeconds:N0} s");
+        Assert.AreEqual("Lab", (await rest.StructureAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(20))).Teams.Single().DisplayName, "Teams' own services are asked meanwhile");
+        Assert.AreEqual(1, service.Asked.Count(h => h == Tenant), "and SharePoint is not, until its time has passed");
+        given.Cancel();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => file);
+    }
+
+    /// <summary>Graph's requests go at the account's pace, and a wait Graph asks for is the account's.</summary>
+    [TestMethod]
+    public async Task GraphsRequestsGoAtTheAccountsPace()
+    {
+        const string Account = "r10@pace.test";
+        var token = GraphToken();
+        var service = new Scripted((_, _) =>
+        {
+            var busy = Json(HttpStatusCode.TooManyRequests, "{}");
+            busy.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(30));
+            return busy;
+        });
+        await using var rest = new TeamsRest(new Uri("https://teams.test"), (s, _, _) => Task.FromResult(s == TeamsService.Graph ? token : "core"), concurrency: 2, NullLogger.Instance, service,
+            sharePointHost: () => null, inHand: s => s == TeamsService.Graph ? token : null);
+        rest.Account = Account;
+        using var given = new CancellationTokenSource();
+        var folder = rest.ChannelFilesAsync(new TeamInfo("19:lab", "AnyFS Lab", "g-lab", []), new ChannelInfo("19:general@thread.tacv2", "General", true, false), null, given.Token);
+
+        var account = MicrosoftPace.For(Account);
+        var until = DateTime.UtcNow.AddSeconds(20);
+        while (account.HeldFor(null) == TimeSpan.Zero && DateTime.UtcNow < until)
+        {
+            await Task.Delay(20);
+        }
+
+        Assert.IsTrue(account.HeldFor(null) > TimeSpan.FromSeconds(20), $"the account is held for {account.HeldFor(null).TotalSeconds:N0} s");
+        given.Cancel();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => folder);
     }
 
     [TestMethod]

@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using AnyFS.Sdk;
 using AnyFS.Sources.Common;
+using AnyFS.Sources.Microsoft365;
 using Microsoft.Extensions.Logging;
 
 namespace AnyFS.Sources.Teams;
@@ -32,18 +33,55 @@ internal sealed class TeamsRequests : RequestCore
 
     private readonly Uri _teams;
     private readonly HttpClient _http;
+    private string _account = "";
 
     /// <param name="teams">Teams' own address, named where a request has none of its own.</param>
     /// <param name="http">The client the requests go through, this one's to dispose.</param>
     /// <param name="tokenFor">The bearer for a service; the second argument is a token the service just refused, else null.</param>
     public TeamsRequests(Uri teams, HttpClient http, Func<TeamsService, string?, CancellationToken, Task<string>> tokenFor, int concurrency, ILogger logger)
 
-        // no pace of AnyFS's own (until 5-Nov-2026 at most 8 a second whatever the settings said): a service that asks
-        // AnyFS to wait (429, 503 with Retry-After) is waited for, by every request of it together
+        // no pace of AnyFS's own for Teams' own services (until 5-Nov-2026 at most 8 a second whatever the settings said):
+        // a service that asks AnyFS to wait (429, 503 with Retry-After) is waited for, by every request of it together
         : base(new Tokens(http, tokenFor), RequestPace.Unpaced("teams"), Math.Clamp(concurrency, 1, 64), logger)
     {
         _teams = teams;
         _http = http;
+    }
+
+    /// <summary>The account signed in, once it is known: its requests of Graph go at one pace.</summary>
+    public string Account
+    {
+        get => Volatile.Read(ref _account);
+        set => Volatile.Write(ref _account, value ?? "");
+    }
+
+    /// <summary>
+    /// SharePoint's and Graph's requests go at Microsoft 365's pace (<see cref="MicrosoftPace"/>: ten a second, a hundred
+    /// at once after a quiet spell), as the SharePoint source's do: a tenant's SharePoint by its host, so that a SharePoint
+    /// source of the same tenant and this one keep to the one pace together, and Graph by the account. They went as fast
+    /// as the walk made them, which SharePoint Online answers by throttling the account, in Teams itself too (the review
+    /// of 21-Nov-2026, R10). A file's bytes are SharePoint's as well. A wait either asks for holds its own requests and
+    /// no others: SharePoint's held every call of Teams' chat service too.
+    /// </summary>
+    protected override RequestPace PaceOf(HttpRequestMessage request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.RequestUri is not { IsAbsoluteUri: true } address)
+        {
+            return Pace;
+        }
+
+        if (TeamsServices.IsSharePointHost(address.Host))
+        {
+            return MicrosoftPace.For(address.Host);
+        }
+
+        if (TeamsServices.IsGraphHost(address.Host))
+        {
+            return MicrosoftPace.For(Account is { Length: > 0 } account ? account : address.Host);
+        }
+
+        return Pace;
     }
 
     protected override void Dispose(bool disposing)

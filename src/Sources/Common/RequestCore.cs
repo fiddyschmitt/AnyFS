@@ -66,6 +66,12 @@ public abstract class RequestCore : IDisposable
     /// <summary>The holds and the pace the requests keep to.</summary>
     protected RequestPace Pace => _pace;
 
+    /// <summary>
+    /// The pace one request keeps to: the client's own, unless the client asks services that each have a pace of their
+    /// own (Teams asks SharePoint and Graph beside its own services).
+    /// </summary>
+    protected virtual RequestPace PaceOf(HttpRequestMessage request) => _pace;
+
     /// <summary>How many requests may be open at once.</summary>
     protected int Slots => _gate.Slots;
 
@@ -262,6 +268,7 @@ public abstract class RequestCore : IDisposable
             Exception? dropped = null;
             HttpMethod own;
             string? kind;
+            RequestPace pace;
             Uri? address;
             using (var request = make())
             {
@@ -283,7 +290,8 @@ public abstract class RequestCore : IDisposable
 
                 address = request.RequestUri;
                 kind = KindOf(request);
-                using var turn = await _pace.TakeAsync(kind, ct).ConfigureAwait(false);
+                pace = PaceOf(request);
+                using var turn = await pace.TakeAsync(kind, ct).ConfigureAwait(false);
                 await _gate.WaitAsync(urgent: !Walks.Current, ct).ConfigureAwait(false);
                 try
                 {
@@ -309,7 +317,7 @@ public abstract class RequestCore : IDisposable
                 {
                     if (HoldsOnEveryAnswer)
                     {
-                        NoteHold(response, kind, what);
+                        NoteHold(pace, response, kind, what);
                     }
 
                     turn.Answered();
@@ -388,7 +396,7 @@ public abstract class RequestCore : IDisposable
 
             if (!HoldsOnEveryAnswer)
             {
-                NoteHold(response, kind, what);
+                NoteHold(pace, response, kind, what);
             }
 
             if (Refusal(response, sent) is { } refusal)
@@ -417,9 +425,9 @@ public abstract class RequestCore : IDisposable
         }
     }
 
-    private void NoteHold(HttpResponseMessage response, string? kind, string what)
+    private void NoteHold(RequestPace pace, HttpResponseMessage response, string? kind, string what)
     {
-        if (_pace.Hold(response, kind) is { } hold)
+        if (pace.Hold(response, kind) is { } hold)
         {
             OnHold(hold, response, kind, what);
         }

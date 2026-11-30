@@ -11,6 +11,8 @@
     <ProjectReference Include="..\..\AnyFS.Sdk\AnyFS.Sdk.csproj" />
     <!-- the web session (BrowserSession, its CDP, the WebDriver fallback), RequestPace, StateFile, ResponseStream, MemoryFile -->
     <ProjectReference Include="..\Common\AnyFS.Sources.Common.csproj" />
+    <!-- MicrosoftPace: the pace SharePoint's and Graph's requests go at, the one the SharePoint source keeps to -->
+    <ProjectReference Include="..\Microsoft365\AnyFS.Sources.Microsoft365.csproj" />
   </ItemGroup>
   <ItemGroup>
     <!-- ReverseMarkdown (MIT) over AngleSharp (MIT): a Teams message's HTML as Markdown, as the SharePoint pages and Outlook bodies -->

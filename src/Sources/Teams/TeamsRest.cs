@@ -45,7 +45,11 @@ internal sealed class TeamsRest(Uri teamsApiHost, Func<TeamsService, string?, Ca
         logger);
     private Services? _services;
 
-    public string Account { get; set; } = "";
+    public string Account
+    {
+        get => _requests.Account;
+        set => _requests.Account = value;
+    }
 
     public string? Mri { get; set; }
 
