@@ -325,6 +325,28 @@ public class EngineMutationTests
         Assert.AreNotEqual(window.ThreadId, plugin.NormalisedOn, "the plugin's hook ran on the window's thread");
     }
 
+    [TestMethod]
+    public async Task AMutationWhoseCallerIsHeldUpAMomentStillDoesItsWorkOffTheWindowsThread()
+    {
+        // the wait for the lock left the window's thread, and the mutation that awaited it did not say where to go on:
+        // with the wait over before the mutation looked, it went on on the window's thread. It takes a caller held up
+        // between the two, which the test above met once in the suites, on a busy machine (30-Nov-2026)
+        var registry = Registry();
+        var plugin = new WatchedPlugin();
+        registry.AddBuiltIn(plugin);
+        await using var engine = new AnyFsEngine(_paths, registry, NullLoggerFactory.Instance);
+        engine.Load();
+        await engine.StartAsync(null, CancellationToken.None);
+        engine.HeldUpBeforeItsWait = () => Thread.Sleep(50);
+
+        using var window = new SingleThreadContext();
+        var added = window.Run(() => engine.AddSourceAsync("watched", "watched", true, false, new MemoryPluginSettings()));
+        await added;
+        engine.HeldUpBeforeItsWait = null;
+        Assert.IsNotNull(plugin.NormalisedOn);
+        Assert.AreNotEqual(window.ThreadId, plugin.NormalisedOn, "the plugin's hook ran on the window's thread");
+    }
+
     /// <summary>A plugin that notes the thread its settings were normalised on.</summary>
     private sealed class WatchedPlugin : ISourcePlugin
     {

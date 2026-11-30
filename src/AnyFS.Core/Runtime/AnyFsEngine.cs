@@ -36,8 +36,24 @@ public sealed class AnyFsEngine : IAsyncDisposable
     /// and with the lock free the rest ran there: settings and secrets written, Windows' data protection, a plugin's
     /// hooks, for as long as they take, the window held up meanwhile (the user, 23-Oct-2026, after adding three SharePoint
     /// sources: "window: its thread was busy for 18059 ms").
+    /// <para>
+    /// What is handed back leaves the thread wherever it is awaited, the wait over or not. It was an asynchronous method
+    /// of its own, awaited by the mutation with no word about where to go on: the method left the caller's thread, and
+    /// where it had ended by the time the mutation looked at it, the mutation went on where it was, on the window's
+    /// thread after all. That takes a caller held up for a moment between the two, which a busy machine does now and
+    /// then: seen once, in the suites, with three other builds running (30-Nov-2026).
+    /// </para>
     /// </summary>
-    private async Task EnterAsync() => await _mutations.WaitAsync().ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+    private System.Runtime.CompilerServices.ConfiguredTaskAwaitable EnterAsync()
+    {
+        var entered = _mutations.WaitAsync().ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        HeldUpBeforeItsWait?.Invoke();
+        return entered;
+    }
+
+    /// <summary>For a test: called with the wait for the lock made and not yet awaited, where a busy machine may hold the caller up.</summary>
+    internal Action? HeldUpBeforeItsWait { get; set; }
+
     private readonly CancellationTokenSource _shutdown = new();
     private readonly Dictionary<Guid, SourceHandle> _handles = [];
 
@@ -556,7 +572,7 @@ public sealed class AnyFsEngine : IAsyncDisposable
     {
         List<(string What, Task Done)> following = [];
         T result;
-        await EnterAsync().ConfigureAwait(false);
+        await EnterAsync();
         try
         {
             ThrowIfStopped();
