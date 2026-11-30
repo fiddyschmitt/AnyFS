@@ -384,13 +384,25 @@ internal sealed partial class WebDavServer : IAsyncDisposable
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
                 _logger.LogInformation("WebDAV: the listing of '{Path}' in {Collection} broke off part way ({Error}); so does its answer", r.Path, r.Collection, ex.Message);
-                r.Ctx.Abort();
+
+                // Thrown on to the server framework, which ends an answer that has begun by closing the connection once
+                // what was written has been sent: an end the client is sure to be told of. Aborting the request did not
+                // always tell it. On macOS under load the connection was gone on this side and still open on the client's,
+                // which then waited for the rest with no end: 11 of 16,000 such listings on the lab's Mac, and once in
+                // CI's, which stopped the test run after five minutes (29-Nov-2026). None of 12,000 this way.
+                throw new BrokenOffException(ex);
             }
         }
     }
 
     // how much of a listing is written before it is sent on
     private const int ListingPiece = 64 * 1024;
+
+    /// <summary>
+    /// An answer that had begun and cannot be ended as it should: the mount has said why, and the server framework is
+    /// left to close the connection. Its own line about an exception it did not expect is not logged again.
+    /// </summary>
+    private sealed class BrokenOffException(Exception inner) : IOException(inner.Message, inner);
 
     private XElement ResponseFor(DavRequest r, string path, VfsEntry entry, VfsSpace? space, PropfindRequest request)
     {
@@ -1077,10 +1089,29 @@ internal sealed partial class WebDavServer : IAsyncDisposable
 
     private sealed class ForwardingLoggerProvider(ILogger target) : ILoggerProvider
     {
-        public ILogger CreateLogger(string categoryName) => target;
+        private readonly Forwarding _forwarding = new(target);
+
+        public ILogger CreateLogger(string categoryName) => _forwarding;
 
         public void Dispose()
         {
+        }
+
+        /// <summary>The server framework's lines, but for its word on an answer the mount broke off itself and has told of.</summary>
+        private sealed class Forwarding(ILogger target) : ILogger
+        {
+            public IDisposable? BeginScope<TState>(TState state)
+                where TState : notnull => target.BeginScope(state);
+
+            public bool IsEnabled(LogLevel logLevel) => target.IsEnabled(logLevel);
+
+            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            {
+                if (exception is not BrokenOffException)
+                {
+                    target.Log(logLevel, eventId, state, exception, formatter);
+                }
+            }
         }
     }
 

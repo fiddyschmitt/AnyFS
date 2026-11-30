@@ -6,6 +6,7 @@ using System.Xml.Linq;
 using AnyFS.Mounts.WebDav;
 using AnyFS.Sdk;
 using AnyFS.Sdk.Testing;
+using Microsoft.Extensions.Logging;
 
 namespace AnyFS.Mounts.Tests;
 
@@ -46,7 +47,7 @@ public class WebDavMountTests
         public Guid Id { get; } = Guid.NewGuid();
     }
 
-    private async Task<(IMount Mount, TestMountContext Context, HttpClient Client)> StartAsync(ISource source, string collection = "work", int? port = null, TestMountContext? shareWith = null, bool readOnly = false, string? user = null, string? password = null, Func<IVirtualFileSystem, IVirtualFileSystem>? wrap = null)
+    private async Task<(IMount Mount, TestMountContext Context, HttpClient Client)> StartAsync(ISource source, string collection = "work", int? port = null, TestMountContext? shareWith = null, bool readOnly = false, string? user = null, string? password = null, Func<IVirtualFileSystem, IVirtualFileSystem>? wrap = null, ILogger? logger = null)
     {
         await source.InitialiseAsync(new TestSourceContext(collection), CancellationToken.None);
         var p = port ?? FreePort();
@@ -56,7 +57,7 @@ public class WebDavMountTests
         settings.User = user;
         settings.Password = password;
         var mount = provider.CreateMount(settings, new Collection(collection));
-        var context = new TestMountContext(collection, "webdav", shareWith: shareWith);
+        var context = new TestMountContext(collection, "webdav", logger, shareWith);
         IVirtualFileSystem vfs = new SingleSourceVfs(source, collection, readOnly);
         await mount.StartAsync(wrap?.Invoke(vfs) ?? vfs, context, CancellationToken.None);
         _cleanup.Add(mount);
@@ -144,6 +145,38 @@ public class WebDavMountTests
         CollectionAssert.AreEqual(Medium, source.GetFile("whole.bin"));
     }
 
+    /// <summary>What a mount logged, each line with its level before it.</summary>
+    private sealed class Said : ILogger
+    {
+        private readonly List<string> _lines = [];
+
+        public IReadOnlyList<string> Lines
+        {
+            get
+            {
+                lock (_lines)
+                {
+                    return _lines.ToList();
+                }
+            }
+        }
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            lock (_lines)
+            {
+                _lines.Add($"{logLevel}: {formatter(state, exception)}");
+            }
+        }
+
+        public override string ToString() => string.Join("; ", Lines);
+    }
+
     private static HttpRequestMessage Request(string method, string url, string? body = null, params (string Name, string Value)[] headers)
     {
         var request = new HttpRequestMessage(new HttpMethod(method), url);
@@ -196,15 +229,19 @@ public class WebDavMountTests
             source.AddFile($"many/file {n:D4}.txt", "x");
         }
 
+        // a client is not always told at once that its answer is over, and one that is never told waits with no end: each
+        // read here has a limit, so that a wait fails the test and says where (CI's Mac waited five minutes, 29-Nov-2026)
+        var patience = TimeSpan.FromSeconds(60);
+        var said = new Said();
         var breaksAt = long.MaxValue;
-        var (_, _, client) = await StartAsync(source, wrap: vfs => new Faulty(vfs, (call, path, given)
+        var (_, _, client) = await StartAsync(source, logger: said, wrap: vfs => new Faulty(vfs, (call, path, given)
             => call == "list" && path == "many" && given >= Volatile.Read(ref breaksAt) ? new IOException("the source's connection broke") : null));
 
         using (var whole = await client.SendAsync(Request("PROPFIND", "work/many/", null, ("Depth", "1")), HttpCompletionOption.ResponseHeadersRead))
         {
             Assert.AreEqual((HttpStatusCode)207, whole.StatusCode);
             Assert.IsNull(whole.Content.Headers.ContentLength, "sent in pieces, its length not known when it begins");
-            var doc = XDocument.Parse(await whole.Content.ReadAsStringAsync());
+            var doc = XDocument.Parse(await whole.Content.ReadAsStringAsync().WaitAsync(patience));
             var hrefs = doc.Root!.Elements(D + "response").Select(r => r.Element(D + "href")!.Value).ToList();
             Assert.AreEqual(3001, hrefs.Count, "the folder and its 3,000 files");
             Assert.AreEqual("/work/many/", hrefs[0]);
@@ -222,17 +259,25 @@ public class WebDavMountTests
             var failed = false;
             try
             {
-                await (await broken.Content.ReadAsStreamAsync()).CopyToAsync(read);
+                await (await broken.Content.ReadAsStreamAsync()).CopyToAsync(read).WaitAsync(patience);
             }
             catch (Exception ex) when (ex is HttpRequestException or IOException)
             {
                 failed = true;
+            }
+            catch (TimeoutException)
+            {
+                Assert.Fail($"the client was not told that the answer was over: it waited {patience.TotalSeconds:N0} s for more of it; the mount said: {said}");
             }
 
             var text = Encoding.UTF8.GetString(read.ToArray());
             Assert.IsTrue(failed, $"the answer came to an end as if whole, {text.Length:N0} characters of it");
             Assert.IsFalse(text.Contains("</D:multistatus>", StringComparison.Ordinal));
         }
+
+        // the mount says so once, and the server framework's own line about the exception that ended it is not logged
+        Assert.AreEqual(1, said.Lines.Count(l => l.Contains("broke off part way", StringComparison.Ordinal)), said.ToString());
+        Assert.IsFalse(said.Lines.Any(l => l.StartsWith("Error", StringComparison.Ordinal) || l.StartsWith("Critical", StringComparison.Ordinal)), said.ToString());
 
         // broken before its first entry: answered with the error, as it was
         Volatile.Write(ref breaksAt, 0);
