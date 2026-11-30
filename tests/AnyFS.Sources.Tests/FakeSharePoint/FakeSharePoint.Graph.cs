@@ -10,8 +10,9 @@ namespace AnyFS.Sources.Tests;
 /// make): sites by address (sites/{host}:{path}) and by id, their drives and lists (Site Pages only as a system list),
 /// subsites, the tenant's sites by search; drive items by path, children a page at a time (an absolute nextLink),
 /// pre-authenticated download addresses that honour a Range, uploads in one PUT up to 4 MiB or in an upload session's
-/// pieces, folders made, items renamed, moved, timed and deleted; SharePoint Embedded's containers, listed by container
-/// type only, for their direct members.
+/// pieces (the session says what it has not received when asked, refuses a piece it has already, and is gone once its
+/// last byte has made the file, each as Graph's documentation has it), folders made, items renamed, moved, timed and
+/// deleted; SharePoint Embedded's containers, listed by container type only, for their direct members.
 /// </summary>
 internal sealed partial class FakeSharePoint
 {
@@ -44,6 +45,12 @@ internal sealed partial class FakeSharePoint
 
     /// <summary>The SharePoint Embedded containers.</summary>
     public IReadOnlyList<Library> Containers => _containers;
+
+    /// <summary>The pieces the upload sessions took into what they hold, in the order they took them: where each began, and its length.</summary>
+    public System.Collections.Concurrent.ConcurrentQueue<(long From, int Length)> GraphPieces { get; } = new();
+
+    /// <summary>Whether a request's path is an upload session's address (<see cref="Seen.RawPath"/>, <see cref="Request.RawPath"/>).</summary>
+    public static bool IsUploadSession(string rawPath) => rawPath.StartsWith(GraphTransfers + "upload/", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// A bearer token for <paramref name="account"/>, as the sign-in's cache gives it: the one it has, whether or not
@@ -689,6 +696,17 @@ internal sealed partial class FakeSharePoint
                 return Response.Empty(204);
             }
 
+            if (request.Method == "GET")
+            {
+                // the session's status, as createUploadSession's documentation has it ("Resuming an in-progress upload"):
+                // the ranges not received yet, and when the session runs out
+                return GraphJson(200, new JsonObject
+                {
+                    ["expirationDateTime"] = GraphTime(DateTimeOffset.UtcNow.AddDays(3)),
+                    ["nextExpectedRanges"] = new JsonArray($"{upload.Data.Length}-"),
+                });
+            }
+
             return UploadPiece(request, id, upload);
         }
 
@@ -717,15 +735,17 @@ internal sealed partial class FakeSharePoint
             return GraphJson(400, GraphError("invalidRequest", "An upload session's pieces must be a multiple of 320 KiB."));
         }
 
-        if (from == upload.Data.Length)
+        if (from != upload.Data.Length)
         {
-            upload.Data.Write(request.Body);
-        }
-        else if (from + request.Body.Length != upload.Data.Length)
-        {
-            // a piece sent again after a failure is taken as it was; one out of order is refused
+            // As the documentation has it: "On failures where the client sent a fragment the server already received,
+            // the server responds with HTTP 416 Requested Range Not Satisfiable", and "uploading fragments out of order
+            // results in an error". (The piece just received, sent again, was taken here as it was: that was this
+            // fake's own, and hid what a real session does with it.)
             return GraphJson(416, GraphError("invalidRange", "The uploaded fragment overlaps with data that has already been received."));
         }
+
+        upload.Data.Write(request.Body);
+        GraphPieces.Enqueue((from, request.Body.Length));
 
         if (!last)
         {

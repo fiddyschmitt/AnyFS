@@ -1082,6 +1082,67 @@ public class FakeSharePointTests
         Assert.IsNull(documents.Root.Folder("gateway")!.File("old.txt"));
     }
 
+    /// <summary>
+    /// What Graph's documentation says of an upload session, which the tenant's answers are made from: a GET of its
+    /// address answers what it has not received yet; a piece it already has is refused (416), as is one out of order; the
+    /// last byte ends it with the item; and a session that is over is not there (404).
+    /// </summary>
+    [TestMethod]
+    public async Task TheTenantsUploadSessionAnswersAsGraphsDocumentationSays()
+    {
+        using var fake = FakeSharePoint.Sandbox();
+        var documents = fake.TestSite.Library("Documents");
+        fake.Seed(documents, "session/there.txt", "x"u8.ToArray());
+        using var http = new HttpClient(fake.Handler());
+        const int unit = 320 * 1024;
+        var bytes = new byte[(2 * unit) + 5];
+        new Random(3).NextBytes(bytes);
+
+        using var create = new HttpRequestMessage(HttpMethod.Post, $"https://graph.microsoft.com/v1.0/{SharePointPaths.ItemAddress(documents.DriveId, "session/new.bin")}/createUploadSession")
+        {
+            Content = new StringContent("""{"item":{"@microsoft.graph.conflictBehavior":"fail"}}""", System.Text.Encoding.UTF8, "application/json"),
+        };
+        create.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", fake.IssueToken(FakeSharePoint.TenantUser, fresh: false));
+        using var created = await http.SendAsync(create);
+        Assert.AreEqual(200, (int)created.StatusCode, await created.Content.ReadAsStringAsync());
+        var session = JsonNode.Parse(await created.Content.ReadAsStringAsync())!["uploadUrl"]!.GetValue<string>();
+        Assert.IsTrue(FakeSharePoint.IsUploadSession(new Uri(session).AbsolutePath), "the address a test knows a session's requests by");
+
+        async Task<(int Status, JsonNode? Body)> SendAsync(HttpMethod method, long? from = null, int length = 0)
+        {
+            using var request = new HttpRequestMessage(method, session);
+            if (from is { } start)
+            {
+                request.Content = new ByteArrayContent(bytes, (int)start, length);
+                request.Content.Headers.ContentRange = new System.Net.Http.Headers.ContentRangeHeaderValue(start, start + length - 1, bytes.Length);
+            }
+
+            using var response = await http.SendAsync(request);
+            var text = await response.Content.ReadAsStringAsync();
+            return ((int)response.StatusCode, text.Length > 0 ? JsonNode.Parse(text) : null);
+        }
+
+        static string? Next((int Status, JsonNode? Body) answer) => answer.Body?["nextExpectedRanges"]?[0]?.GetValue<string>();
+
+        var status = await SendAsync(HttpMethod.Get);
+        Assert.AreEqual((200, "0-"), (status.Status, Next(status)), "nothing received yet");
+        var first = await SendAsync(HttpMethod.Put, 0, unit);
+        Assert.AreEqual((202, $"{unit}-"), (first.Status, Next(first)));
+        Assert.AreEqual(416, (await SendAsync(HttpMethod.Put, 0, unit)).Status, "a fragment the server already received");
+        Assert.AreEqual(416, (await SendAsync(HttpMethod.Put, 2 * unit, 5)).Status, "and one out of order");
+        status = await SendAsync(HttpMethod.Get);
+        Assert.AreEqual((200, $"{unit}-"), (status.Status, Next(status)), "neither changed what the session has");
+        Assert.IsNotNull(status.Body!["expirationDateTime"]);
+
+        Assert.AreEqual(202, (await SendAsync(HttpMethod.Put, unit, unit)).Status);
+        var done = await SendAsync(HttpMethod.Put, 2 * unit, 5);
+        Assert.AreEqual((201, "new.bin"), (done.Status, done.Body!["name"]!.GetValue<string>()), "the last byte makes the file, and the answer is the item");
+        CollectionAssert.AreEqual(bytes, documents.Root.Folder("session")!.File("new.bin")!.Content);
+        Assert.AreEqual(404, (await SendAsync(HttpMethod.Get)).Status, "the session is over, and is not there");
+        Assert.AreEqual(404, (await SendAsync(HttpMethod.Put, 2 * unit, 5)).Status);
+        CollectionAssert.AreEqual(new (long, int)[] { (0, unit), (unit, unit), (2 * unit, 5) }, fake.GraphPieces.ToArray(), "each piece taken once, as the test reads what a session took");
+    }
+
     private static bool IsUpload(bool tenant, string method, string host, string rawPath) => tenant
         ? host.StartsWith("graph.microsoft.", StringComparison.OrdinalIgnoreCase) && (method == "PUT" && rawPath.Contains("content", StringComparison.OrdinalIgnoreCase) || rawPath.Contains("createUploadSession", StringComparison.OrdinalIgnoreCase))
         : method == "POST" && rawPath.Contains("/Files/AddUsingPath", StringComparison.OrdinalIgnoreCase);
