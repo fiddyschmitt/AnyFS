@@ -198,16 +198,17 @@ internal sealed class BmArtifactsFolder(BmJobResult job, DateTimeOffset? time) :
     public override async Task<IReadOnlyList<BmNode>> ListAsync(BambooSource source, CancellationToken ct)
     {
         var artifacts = job.Artifacts.Select(a => (Artifact: a, Url: source.Own(a.Href))).ToList();
-        var pages = await Task.WhenAll(artifacts.Select(a => source.ArtifactEntriesAsync(a.Url, ct))).ConfigureAwait(false);
-        var names = AtlassianNames.Unique(artifacts.Select((a, i) => pages[i] is null ? BmJobFolder.FileName(a.Url, a.Artifact.Name) : a.Artifact.Name).ToList());
+        var served = await Task.WhenAll(artifacts.Select(a => source.ServedAsync(a.Url, a.Artifact, ct))).ConfigureAwait(false);
+        var names = AtlassianNames.Unique(artifacts.Select((a, i) => served[i].Page is null ? BmJobFolder.FileName(a.Url, a.Artifact.Name) : a.Artifact.Name).ToList());
         var children = new List<BmNode>(artifacts.Count);
         for (var i = 0; i < artifacts.Count; i++)
         {
             var (artifact, url) = artifacts[i];
-            if (pages[i] is null)
+            if (served[i].Page is null)
             {
-                // the address serves a file, not a page of files: the artifact is that one file
-                var size = artifact.Size > 0 ? artifact.Size : await source.SizeAsync(url, ct).ConfigureAwait(false);
+                // the address serves a file, not a page of files: the artifact is that one file. As long as the build's
+                // result says; where it says nothing, as the answer to its first byte said; failing that, asked for
+                var size = artifact.Size > 0 ? artifact.Size : served[i].Length ?? await source.SizeAsync(url, ct).ConfigureAwait(false);
                 children.Add(new BmWebFile(url, size, names[i], Modified));
             }
             else
@@ -225,7 +226,7 @@ internal sealed class BmArtifactDirFolder(Uri url, string name, DateTimeOffset? 
 {
     public override async Task<IReadOnlyList<BmNode>> ListAsync(BambooSource source, CancellationToken ct)
     {
-        var entries = await source.ArtifactEntriesAsync(url, ct).ConfigureAwait(false) ?? [];
+        var entries = (await source.ServedAsync(url, artifact: null, ct).ConfigureAwait(false)).Page ?? [];
         var ordered = entries.OrderBy(e => e.IsDirectory ? 0 : 1).ThenBy(e => e.Name, StringComparer.Ordinal).ToList();
         var sizes = await Task.WhenAll(ordered.Select(e => e.IsDirectory ? Task.FromResult(0L) : source.SizeAsync(e.Url, ct))).ConfigureAwait(false);
         var names = AtlassianNames.Unique(ordered.Select(e => e.Name).ToList());

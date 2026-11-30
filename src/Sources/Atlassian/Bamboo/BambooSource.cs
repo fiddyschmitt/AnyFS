@@ -1,4 +1,6 @@
 using System.Buffers;
+using System.Collections.Concurrent;
+using System.Net;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
@@ -33,6 +35,10 @@ public sealed class BambooSource : SourceBase, ICountable
     private readonly BambooSettings _settings;
     private readonly AtlassianStandIn? _standIn;
     private readonly CancellationTokenSource _stopping = new();
+
+    // what each host has shown of requests for an artifact's first byte, by its scheme, name and port: the server, and
+    // a store elsewhere that its artifacts' links lead to
+    private readonly ConcurrentDictionary<string, FirstBytes> _firstBytes = new(StringComparer.OrdinalIgnoreCase);
     private AtlassianSession? _session;
     private AtlassianApi? _api;
     private RequestCache? _cache;
@@ -452,23 +458,179 @@ public sealed class BambooSource : SourceBase, ICountable
     }
 
     /// <summary>
-    /// The files and folders an artifact's page links, below its own address (Bamboo shows a page for a folder of files);
-    /// null where the address serves a file instead. Kept for the run: a build's artifacts do not change.
+    /// What an artifact's address serves, kept for the run (a build's artifacts do not change): the files and folders its
+    /// page links below its own address (Bamboo shows a page for a folder of files), or a file.
     /// </summary>
-    internal async Task<List<BmArtifactEntry>?> ArtifactEntriesAsync(Uri url, CancellationToken ct)
+    /// <param name="artifact">
+    /// The artifact whose own address this is, which may serve a page or a file: it is asked for by its first byte
+    /// (<see cref="ByFirstByteAsync"/>). Null for a folder that a page linked, a page for sure: asked for whole, the
+    /// page being what is wanted.
+    /// </param>
+    internal Task<BmServed> ServedAsync(Uri url, BmArtifact? artifact, CancellationToken ct)
+        => Cache.GetAsync($"index:{url.AbsoluteUri}", null, c => artifact is null ? WholeAsync(url, c) : ByFirstByteAsync(url, artifact.Size, c), ct);
+
+    /// <summary>An address asked for whole, as every artifact's was: a page is read, a file's body left unread.</summary>
+    private async Task<BmServed> WholeAsync(Uri url, CancellationToken ct)
     {
-        var box = await Cache.GetAsync($"index:{url.AbsoluteUri}", null, async c =>
+        using var response = await Api.OpenAsync(url, "an artifact", ct).ConfigureAwait(false);
+        return await ServedByAsync(response, url, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// What an artifact's address serves, learnt from its first byte where the server keeps to such a request. Whether
+    /// an address serves a page or a file is known once it answers, and it was asked for whole to learn it: a page was
+    /// read, and a file dropped unread, which is not free. What is left of a body of up to a megabyte is read off the
+    /// connection so that it can be used again, and a longer one costs the connection (<see cref="ResponseLength"/>).
+    /// From the fake behind a socket, 1,000 one-file artifacts of a megabyte brought 1,000 MB to say that they were
+    /// files, and 1,000 of 20 MB took a connection each (the review of 21-Nov-2026, P12).
+    /// <para>
+    /// A server that keeps to ranges answers with the byte (206), the kind of the whole and its length, and a page it
+    /// makes as it is asked comes whole (200) all the same: one request either way, as before, and of a file one byte.
+    /// By a range and not by HEAD: a folder's page is wanted itself, which a HEAD never brings, so every folder would
+    /// cost a second request; and a HEAD answered untruly cannot be told from a true one (GitLab's says 0 for a log),
+    /// where a range that was not kept to shows in the answer's status.
+    /// </para>
+    /// <para>
+    /// What a Bamboo, or what stands in front of one, answers to a Range is not known: none has been asked (there is
+    /// none here). So one answer alone is taken for a file: the first byte of a whole of known length
+    /// (<see cref="ResponseLength.OfFirstByte"/>) that is not HTML and, where the build says how large its artifact is
+    /// (<paramref name="said"/>), is as long as that. Every other answer ends in the request that was made before, for
+    /// the whole, taken as it was before:
+    /// </para>
+    /// <list type="bullet">
+    /// <item>the whole (200): the answer asked for before. A page is read from it and a file dropped, at the cost it
+    /// had. The next artifact is asked for by its first byte again, which costs such a server nothing more.</item>
+    /// <item>the first byte of HTML: a page from a server that keeps to ranges on its pages too, or a file of HTML.
+    /// Asked for whole, a second request.</item>
+    /// <item>a part that is not the first byte of a whole of known length, or is of a whole of another length than the
+    /// build says: asked for whole, and the host by no first byte again until the source starts again.</item>
+    /// <item>a refusal (an answer that is an error): asked for whole. Where the whole is given, the host is asked by no
+    /// first byte again, unless the refusal was the right one, 416 for a file of no bytes. Where the whole is refused
+    /// too, the address is at fault and not the range: it fails as it did.</item>
+    /// <item>a server that cannot be had (no answer, a sign-in it no longer takes, busy, a gateway's error): the whole
+    /// would meet the same, and is not asked for, so a server that is down is not asked twice for everything. But a
+    /// host's first request is asked for whole even then, in case it is the Range that the host, or what stands in
+    /// front of it, answers so.</item>
+    /// </list>
+    /// <para>
+    /// That first request of a host goes alone and the rest wait for what it finds, once a start: a server that
+    /// refuses every Range costs one request to find out, not one for every artifact of the folders being listed.
+    /// Requests already made when a later answer turns out wrong are not called back.
+    /// </para>
+    /// </summary>
+    /// <param name="said">How large the build's result says the artifact is, in bytes; 0 where it does not say.</param>
+    private async Task<BmServed> ByFirstByteAsync(Uri url, long said, CancellationToken ct)
+    {
+        var host = url.GetLeftPart(UriPartial.Authority);
+        var first = false;
+        if (!_firstBytes.TryGetValue(host, out var asked))
         {
-            using var response = await Api.OpenAsync(url, "an artifact", c).ConfigureAwait(false);
-            if (response.Content.Headers.ContentType?.MediaType?.Contains("html", StringComparison.OrdinalIgnoreCase) != true)
+            var mine = new FirstBytes();
+            asked = _firstBytes.GetOrAdd(host, mine);
+            first = ReferenceEquals(asked, mine);
+        }
+
+        if (!first)
+        {
+            await asked.FirstAnswered.WaitAsync(ct).ConfigureAwait(false);
+        }
+
+        try
+        {
+            VfsException? refused = null;
+            if (!asked.WholeOnly)
             {
-                return new Box<List<BmArtifactEntry>?>(null);
+                try
+                {
+                    using var part = await Api.OpenAsync(url, "an artifact", ct, ResponseLength.First(1)).ConfigureAwait(false);
+                    if (part.StatusCode != HttpStatusCode.PartialContent)
+                    {
+                        return await ServedByAsync(part, url, ct).ConfigureAwait(false);
+                    }
+
+                    if (ResponseLength.OfFirstByte(part) is not { } length)
+                    {
+                        AskWholeFromNowOn(asked, host, $"answered a request for an artifact's first byte with a part that is not it (Content-Range {Said(part, "Content-Range")}, Content-Length {Said(part, "Content-Length")})");
+                    }
+                    else if (!IsHtml(part))
+                    {
+                        if (said <= 0 || said == length)
+                        {
+                            return new BmServed(null, length);
+                        }
+
+                        AskWholeFromNowOn(asked, host, $"answered a request for an artifact's first byte with the first of {length} bytes, where the build says the artifact is {said} bytes");
+                    }
+                }
+                catch (VfsException ex) when (first || ex.Error != VfsError.Unavailable)
+                {
+                    refused = ex;
+                }
             }
 
-            await using var stream = await response.Content.ReadAsStreamAsync(c).ConfigureAwait(false);
-            return new Box<List<BmArtifactEntry>?>(Linked(await PageTextAsync(stream, PageBytes, c).ConfigureAwait(false), response.RequestMessage?.RequestUri ?? url));
-        }, ct).ConfigureAwait(false);
-        return box.Value;
+            using var whole = await Api.OpenAsync(url, "an artifact", ct).ConfigureAwait(false);
+            if (refused is not null && !(RequestCore.StatusOf(refused) == HttpStatusCode.RequestedRangeNotSatisfiable && whole.Content.Headers.ContentLength == 0))
+            {
+                AskWholeFromNowOn(asked, host, $"refused a request for an artifact's first byte and gave the whole ({refused.Message})");
+            }
+
+            return await ServedByAsync(whole, url, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (first)
+            {
+                asked.Answered();
+            }
+        }
+    }
+
+    /// <summary>What a whole answer says its address serves: a page where it is HTML, read for what it links; else a file, its body left unread.</summary>
+    private static async Task<BmServed> ServedByAsync(HttpResponseMessage response, Uri url, CancellationToken ct)
+    {
+        if (!IsHtml(response))
+        {
+            return new BmServed(null, null);
+        }
+
+        await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        return new BmServed(Linked(await PageTextAsync(stream, PageBytes, ct).ConfigureAwait(false), response.RequestMessage?.RequestUri ?? url), null);
+    }
+
+    private static bool IsHtml(HttpResponseMessage response) => response.Content.Headers.ContentType?.MediaType?.Contains("html", StringComparison.OrdinalIgnoreCase) == true;
+
+    /// <summary>A header of an answer's body as the server wrote it, for the log; "none" where it sent none.</summary>
+    private static string Said(HttpResponseMessage response, string header)
+        => response.Content.Headers.TryGetValues(header, out var values) ? string.Join(", ", values) : "none";
+
+    /// <summary>
+    /// A host answered a request for a first byte wrongly: its artifacts are asked for whole from now on, as every one
+    /// was before, until the source starts again. Said in the log, once a host.
+    /// </summary>
+    private void AskWholeFromNowOn(FirstBytes asked, string host, string why)
+    {
+        if (asked.TurnToWhole())
+        {
+            Logger.LogInformation("bamboo: {Host} {Why}; its artifacts are asked for whole from now on, as they were before, until the source starts again", host, why);
+        }
+    }
+
+    /// <summary>What a host has shown of requests for an artifact's first byte, for as long as the source runs.</summary>
+    private sealed class FirstBytes
+    {
+        private readonly TaskCompletionSource _firstAnswered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _wholeOnly;
+
+        /// <summary>Done once the host's first such request has been answered and what it found acted on, however it went.</summary>
+        public Task FirstAnswered => _firstAnswered.Task;
+
+        /// <summary>Whether the host answered one wrongly: it is asked by no first byte any more.</summary>
+        public bool WholeOnly => Volatile.Read(ref _wholeOnly) != 0;
+
+        public void Answered() => _firstAnswered.TrySetResult();
+
+        /// <summary>The host answered wrongly; true for the first time it is said of it.</summary>
+        public bool TurnToWhole() => Interlocked.Exchange(ref _wholeOnly, 1) == 0;
     }
 
     /// <summary>

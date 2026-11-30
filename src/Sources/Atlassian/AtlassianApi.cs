@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using AnyFS.Sdk;
@@ -77,9 +78,13 @@ internal sealed class AtlassianApi : RequestCore
         return await JsonAsync(response, relative, ct).ConfigureAwait(false);
     }
 
-    /// <summary>A download (an attachment): the response with its body unread, for the caller to stream and dispose.</summary>
-    public Task<HttpResponseMessage> OpenAsync(Uri url, string what, CancellationToken ct)
-        => SendAsync(() => new HttpRequestMessage(HttpMethod.Get, url), what, ct, HttpCompletionOption.ResponseHeadersRead, Download);
+    /// <summary>
+    /// A download (an attachment): the response with its body unread, for the caller to stream and dispose. With
+    /// <paramref name="range"/>, that part of it is asked for: a server that keeps to ranges answers with the part
+    /// (206), one that does not with the whole (200), and both are handed back.
+    /// </summary>
+    public Task<HttpResponseMessage> OpenAsync(Uri url, string what, CancellationToken ct, RangeHeaderValue? range = null)
+        => SendAsync(() => new HttpRequestMessage(HttpMethod.Get, url) { Headers = { Range = range } }, what, ct, HttpCompletionOption.ResponseHeadersRead, Download);
 
     /// <summary>A download's headers alone (its size, its kind), by HEAD; the caller disposes the response.</summary>
     public Task<HttpResponseMessage> HeadAsync(Uri url, string what, CancellationToken ct)

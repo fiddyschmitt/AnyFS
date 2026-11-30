@@ -360,6 +360,336 @@ public class BambooTests
         Assert.AreEqual(0, fake.Requests.Skip(before).Count(r => r.StartsWith("GET ", StringComparison.Ordinal) && r.EndsWith("large.bin", StringComparison.Ordinal)), "its length came by HEAD");
     }
 
+    // --- an artifact's kind, by its first byte --------------------------------------------------------------------------
+
+    private const string Job = "#1 Successful/Default Job";
+    private const string Artifacts = Job + "/artifacts";
+    private const string OtherArtifacts = "#1 Successful/Test/artifacts";
+
+    /// <summary>What the fake names a request for an artifact of the first build's first job: as <see cref="FakeAtlassian.Requests"/> has it.</summary>
+    private static string AskFor(string artifact) => "GET /bamboo/browse/ANYFS-BUILD-JOB1-1/artifact/JOB1/" + artifact;
+
+    /// <summary>
+    /// The lab with a one-file artifact of a megabyte and a bit beside the two its first job kept (Installer: setup.bin),
+    /// and two more one-file artifacts in the folder of its other job, Test, for a listing made later.
+    /// </summary>
+    private static FakeBamboo LabWithLargeFiles()
+    {
+        var fake = BambooSeed.Lab();
+        var build = fake.BuildAt("ANYFS-BUILD", 1);
+        fake.AddArtifact(build.JobRuns[0], "Installer", singleFile: true).Files["setup.bin"] = BambooSeed.Large;
+        fake.AddArtifact(build.JobRuns[1], "Coverage", singleFile: true).Files["coverage.xml"] = BambooSeed.Bytes("<coverage/>\n");
+        fake.AddArtifact(build.JobRuns[1], "Symbols", singleFile: true).Files["app.pdb"] = BambooSeed.Large;
+        return fake;
+    }
+
+    /// <summary>The artifacts of the lab's two jobs as a listing shows them: a folder by its name and a slash, a file by its name and length.</summary>
+    private static readonly string[] FirstJobs = ["Reports/", "app.exe 5", $"setup.bin {BambooSeed.Large.Length}"];
+
+    private static readonly string[] OtherJobs = ["coverage.xml 12", $"app.pdb {BambooSeed.Large.Length}"];
+
+    private static async Task<string[]> ShownAsync(ISource source, string path) => (await EntriesAsync(source, path)).Select(e => e.IsDirectory ? e.Name + "/" : $"{e.Name} {e.Length}").ToArray();
+
+    [TestMethod]
+    public async Task AnArtifactsKindIsAskedForByItsFirstByteAndAFileIsNotSentToLearnIt()
+    {
+        // Whether an artifact's address serves a page of files or a file is known once it answers, and it was asked for
+        // whole to learn it: a file's bytes were sent and dropped unread, a megabyte of each at the most and the
+        // connection for a longer one (the review of 21-Nov-2026, P12)
+        var fake = LabWithLargeFiles();
+        await using var source = await StartAsync(fake, BambooSeed.Settings(fake, "/browse/ANYFS-BUILD"));
+        await NamesAsync(source, Job);
+        var (asked, sent) = (fake.Requests.Count, fake.BodyBytes);
+        var entries = await EntriesAsync(source, Artifacts);
+        CollectionAssert.AreEqual(FirstJobs, await ShownAsync(source, Artifacts));
+
+        var asks = fake.Requests.Skip(asked).ToList();
+        Assert.IsTrue(fake.BodyBytes - sent < 2_000, $"{fake.BodyBytes - sent:N0} bytes sent to learn three artifacts' kinds, where the folder's page and a byte of each file do");
+        Assert.AreEqual(3, asks.Count, "one request an artifact: " + string.Join("; ", asks));
+        CollectionAssert.AreEquivalent(asks, fake.Ranged.ToList(), "each for its first byte");
+
+        // the files are what they were: at the same addresses, read whole, and a folder's page read for its links
+        Assert.AreEqual($"{fake.Server}/browse/ANYFS-BUILD-JOB1-1/artifact/JOB1/Installer/setup.bin", entries[2].Key);
+        CollectionAssert.AreEqual(BambooSeed.Large, await ReadAsync(source, Artifacts + "/setup.bin"));
+        CollectionAssert.AreEqual(new byte[] { 77, 90, 1, 2, 3 }, await ReadAsync(source, Artifacts + "/app.exe"));
+        CollectionAssert.AreEqual(new[] { "css", "data", "index.html" }, await NamesAsync(source, Artifacts + "/Reports"));
+    }
+
+    [TestMethod]
+    public async Task AFileWhoseSizeTheBuildDoesNotSayIsAsLongAsItsFirstBytesAnswerSays()
+    {
+        // The answer to a request for a file's first byte says how long the whole is. Where the build's result named no
+        // size for an artifact, the file that had been dropped unread was asked about once more, by HEAD
+        var fake = LabWithLargeFiles();
+        fake.ArtifactSizesSaid = false;
+        await using var source = await StartAsync(fake, BambooSeed.Settings(fake, "/browse/ANYFS-BUILD"));
+        await NamesAsync(source, Job);
+        var asked = fake.Requests.Count;
+        CollectionAssert.AreEqual(FirstJobs, await ShownAsync(source, Artifacts));
+        var asks = fake.Requests.Skip(asked).ToList();
+        Assert.AreEqual(3, asks.Count, "one request an artifact, and none by HEAD: " + string.Join("; ", asks));
+        CollectionAssert.AreEqual(BambooSeed.Large, await ReadAsync(source, Artifacts + "/setup.bin"));
+    }
+
+    [TestMethod]
+    [DataRow(true, DisplayName = "the build says its artifacts' sizes")]
+    [DataRow(false, DisplayName = "the build says no sizes")]
+    public async Task AServerThatSendsTheWholeForAFirstByteIsTakenAsItWasBefore(bool sizesSaid)
+    {
+        // A server may keep to no range and send the whole (200). That is the answer that was asked for before, and it
+        // is taken the same: the kind it names, a page read, a file dropped, a size the build did not say asked by
+        // HEAD. Nothing is asked a second time, and the next artifact is asked for by its first byte again, which
+        // costs such a server nothing more
+        var fake = LabWithLargeFiles();
+        fake.HonoursRanges = false;
+        fake.ArtifactSizesSaid = sizesSaid;
+        await using var source = await StartAsync(fake, BambooSeed.Settings(fake, "/browse/ANYFS-BUILD"));
+        await NamesAsync(source, Job);
+        var (asked, sent) = (fake.Requests.Count, fake.BodyBytes);
+        CollectionAssert.AreEqual(FirstJobs, await ShownAsync(source, Artifacts));
+
+        var asks = fake.Requests.Skip(asked).ToList();
+        CollectionAssert.AreEquivalent(asks.Where(r => r.StartsWith("GET ", StringComparison.Ordinal)).ToList(), fake.Ranged.ToList(), "each asked for by its first byte");
+        Assert.AreEqual(3, asks.Count(r => r.StartsWith("GET ", StringComparison.Ordinal)), "one request an artifact, as before: " + string.Join("; ", asks));
+        Assert.AreEqual(sizesSaid ? 0 : 2, asks.Count(r => r.StartsWith("HEAD ", StringComparison.Ordinal)), "and a file's size by HEAD where the build did not say it, as before: " + string.Join("; ", asks));
+        Assert.IsTrue(fake.BodyBytes - sent > BambooSeed.Large.Length, "the files came whole, as they did");
+
+        CollectionAssert.AreEqual(OtherJobs, await ShownAsync(source, OtherArtifacts));
+        Assert.AreEqual(5, fake.Ranged.Count, "the next are asked for the same way");
+        CollectionAssert.AreEqual(new byte[] { 77, 90, 1, 2, 3 }, await ReadAsync(source, Artifacts + "/app.exe"));
+    }
+
+    [TestMethod]
+    public async Task APageSentInPartsIsAskedForWhole()
+    {
+        // A server may keep to ranges on the pages it shows too: the first byte of a folder's page says it is HTML, and
+        // the page is what is wanted, so it is asked for whole, as it was. A file is still learnt from its first byte,
+        // and a folder that a page links is a page for sure: asked for whole at once
+        var fake = LabWithLargeFiles();
+        fake.RangesOnPages = true;
+        await using var source = await StartAsync(fake, BambooSeed.Settings(fake, "/browse/ANYFS-BUILD"));
+        await NamesAsync(source, Job);
+        var (asked, sent) = (fake.Requests.Count, fake.BodyBytes);
+        CollectionAssert.AreEqual(FirstJobs, await ShownAsync(source, Artifacts));
+
+        var asks = fake.Requests.Skip(asked).ToList();
+        Assert.AreEqual(2, asks.Count(r => r == AskFor("Reports")), "the page's first byte, then the page: " + string.Join("; ", asks));
+        Assert.AreEqual(4, asks.Count, "and one request a file: " + string.Join("; ", asks));
+        Assert.AreEqual(3, fake.Ranged.Count, "each artifact by its first byte");
+        Assert.IsTrue(fake.BodyBytes - sent < 2_000, $"{fake.BodyBytes - sent:N0} bytes sent");
+
+        CollectionAssert.AreEqual(new[] { "css", "data", "index.html" }, await NamesAsync(source, Artifacts + "/Reports"));
+        CollectionAssert.AreEqual(new[] { "style.css" }, await NamesAsync(source, Artifacts + "/Reports/css"));
+        Assert.AreEqual(3, fake.Ranged.Count, "a folder a page links is asked for whole: " + string.Join("; ", fake.Ranged));
+        CollectionAssert.AreEqual(OtherJobs, await ShownAsync(source, OtherArtifacts));
+        Assert.AreEqual(5, fake.Ranged.Count, "the next files by their first byte");
+    }
+
+    [TestMethod]
+    public async Task AnArtifactThatIsAFileOfHtmlIsAskedForWholeAndShownAsItWas()
+    {
+        // The first byte of a file of HTML says HTML, as a page's does. It is asked for whole and read for its links,
+        // which is what was done with it before: it shows as a folder of what it links below itself
+        var fake = BambooSeed.Lab();
+        fake.AddArtifact(fake.BuildAt("ANYFS-BUILD", 1).JobRuns[0], "Summary", singleFile: true).Files["summary.html"] = BambooSeed.Bytes("<html><body><a href=\"https://elsewhere.test/\">away</a></body></html>\n");
+        await using var source = await StartAsync(fake, BambooSeed.Settings(fake, "/browse/ANYFS-BUILD"));
+        await NamesAsync(source, Job);
+        var asked = fake.Requests.Count;
+        CollectionAssert.AreEqual(new[] { "Reports/", "app.exe 5", "Summary/" }, await ShownAsync(source, Artifacts));
+        var asks = fake.Requests.Skip(asked).ToList();
+        Assert.AreEqual(2, asks.Count(r => r == AskFor("Summary/summary.html")), "its first byte, then the whole: " + string.Join("; ", asks));
+        Assert.AreEqual(3, fake.Ranged.Count, "each artifact by its first byte");
+        Assert.AreEqual(0, (await NamesAsync(source, Artifacts + "/Summary")).Count);
+    }
+
+    [TestMethod]
+    [DataRow(302, DisplayName = "sent on elsewhere (302)")]
+    [DataRow(307, DisplayName = "sent on to another host, as to a sign-in (307)")]
+    [DataRow(400, DisplayName = "400")]
+    [DataRow(401, DisplayName = "401, as to a sign-in that is not taken")]
+    [DataRow(403, DisplayName = "403")]
+    [DataRow(404, DisplayName = "404")]
+    [DataRow(405, DisplayName = "405")]
+    [DataRow(416, DisplayName = "416, of files that are not empty")]
+    [DataRow(501, DisplayName = "501")]
+    public async Task AServerThatRefusesAFirstByteIsAskedForTheWholeAndNotThatWayAgain(int status)
+    {
+        // What a Bamboo, or what stands in front of one, answers to a request with a Range is not known. One that
+        // refuses it and gives the whole is asked for the whole, as it was before, and by no first byte again until
+        // the source starts again. The first such request of a host goes alone, so the rest wait for what it finds, and
+        // it is asked for whole whatever it came to: also where the refusal reads as a server that cannot be had (a
+        // sign-in that is not taken, a request sent on to another host's sign-in)
+        var fake = LabWithLargeFiles();
+        fake.Fault = r => !r.Headers.ContainsKey("Range") ? null : status switch
+        {
+            302 => FakeAtlassian.Response.Redirect(fake.Server + "/browse/ANYFS-BUILD-1"),
+            307 => new FakeAtlassian.Response(307, [], null, new Dictionary<string, string> { ["Location"] = "https://idp.fake.test/saml" }),
+            401 => FakeAtlassian.Response.Message(401, "Client must be authenticated to access this resource."),
+            _ => new FakeAtlassian.Response(status, "<html>No</html>"u8.ToArray(), "text/html"),
+        };
+        var log = new LineLogger();
+        using var context = new TestSourceContext(logger: log);
+        await using var source = await StartAsync(fake, BambooSeed.Settings(fake, "/browse/ANYFS-BUILD"), context);
+        await NamesAsync(source, Job);
+        var asked = fake.Requests.Count;
+        CollectionAssert.AreEqual(FirstJobs, await ShownAsync(source, Artifacts));
+
+        var asks = fake.Requests.Skip(asked).ToList();
+        Assert.AreEqual(1, fake.Ranged.Count, "one request found it out, and the rest waited for it: " + string.Join("; ", fake.Ranged));
+        Assert.AreEqual(4, asks.Count, "that one, and each artifact whole: " + string.Join("; ", asks));
+        CollectionAssert.AreEqual(OtherJobs, await ShownAsync(source, OtherArtifacts));
+        Assert.AreEqual(1, fake.Ranged.Count, "nothing more by a first byte: " + string.Join("; ", fake.Ranged));
+        CollectionAssert.AreEqual(BambooSeed.Large, await ReadAsync(source, Artifacts + "/setup.bin"));
+        Assert.AreEqual(1, log.Lines.Count(l => l.Contains("bamboo.fake.test refused a request for an artifact's first byte and gave the whole", StringComparison.Ordinal) && l.Contains("asked for whole from now on", StringComparison.Ordinal)), "said in the log, once: " + log);
+    }
+
+    [TestMethod]
+    [DataRow("whole", DisplayName = "the whole file, called a part")]
+    [DataRow("unnamed", DisplayName = "a byte, and no word of which")]
+    [DataRow("unknown", DisplayName = "the first byte of a whole of unknown length")]
+    [DataRow("second", DisplayName = "another byte than the first")]
+    [DataRow("nothing", DisplayName = "a part with nothing in it")]
+    [DataRow("unmeasured", DisplayName = "a part whose own length is not said, as one compressed on its way")]
+    [DataRow("other", DisplayName = "the first byte of a whole of another length than the build says")]
+    public async Task APartThatIsNotTheFirstByteOfAWholeOfKnownLengthIsNotTrusted(string part)
+    {
+        // A part is taken for the file's kind and length only where it is the one asked for: byte 0 to 0 of a whole
+        // whose length it says, one byte long, and of a whole as long as the build says its artifact is, where it
+        // says. Any other part is a server's own idea of ranges, or of another thing than the file: the address is
+        // asked for whole, as it was before, and the server by no first byte again until the source starts again
+        var fake = LabWithLargeFiles();
+        fake.SaysNoLength = url => part == "unmeasured" && url.AbsolutePath.Contains("/artifact/", StringComparison.Ordinal);
+        fake.Fault = r => !r.Headers.ContainsKey("Range") ? null : part switch
+        {
+            "whole" => new FakeAtlassian.Response(206, new byte[3000], "application/octet-stream", new Dictionary<string, string> { ["Content-Range"] = "bytes 0-2999/3000" }),
+            "unnamed" => new FakeAtlassian.Response(206, new byte[1], "application/octet-stream"),
+            "unknown" => new FakeAtlassian.Response(206, new byte[1], "application/octet-stream", new Dictionary<string, string> { ["Content-Range"] = "bytes 0-0/*" }),
+            "second" => new FakeAtlassian.Response(206, new byte[1], "application/octet-stream", new Dictionary<string, string> { ["Content-Range"] = "bytes 1-1/3000" }),
+            "nothing" => new FakeAtlassian.Response(206, [], "application/octet-stream", new Dictionary<string, string> { ["Content-Range"] = "bytes 0-0/3000" }),
+            _ => new FakeAtlassian.Response(206, new byte[1], "application/octet-stream", new Dictionary<string, string> { ["Content-Range"] = "bytes 0-0/3000" }),
+        };
+        var log = new LineLogger();
+        using var context = new TestSourceContext(logger: log);
+        await using var source = await StartAsync(fake, BambooSeed.Settings(fake, "/browse/ANYFS-BUILD"), context);
+        await NamesAsync(source, Job);
+        var asked = fake.Requests.Count;
+        CollectionAssert.AreEqual(FirstJobs, await ShownAsync(source, Artifacts), "as the whole answers say, not the parts");
+
+        var asks = fake.Requests.Skip(asked).ToList();
+        Assert.AreEqual(1, fake.Ranged.Count, "one request found it out, and the rest waited for it: " + string.Join("; ", fake.Ranged));
+        Assert.AreEqual(4, asks.Count, "that one, and each artifact whole: " + string.Join("; ", asks));
+        CollectionAssert.AreEqual(OtherJobs, await ShownAsync(source, OtherArtifacts));
+        Assert.AreEqual(1, fake.Ranged.Count, "nothing more by a first byte: " + string.Join("; ", fake.Ranged));
+        Assert.AreEqual(1, log.Lines.Count(l => l.Contains("bamboo.fake.test answered a request for an artifact's first byte with", StringComparison.Ordinal) && l.Contains("asked for whole from now on", StringComparison.Ordinal)), "said in the log, once: " + log);
+    }
+
+    [TestMethod]
+    public async Task AnEmptyFileHasNoFirstByteAndIsAskedForWhole()
+    {
+        // A server that keeps to ranges answers 416 for the first byte of a file of none. The file's kind is on the
+        // whole answer alone, so that is asked for, as it was; and the server answered rightly, so the next artifact is
+        // asked for by its first byte still
+        var fake = LabWithLargeFiles();
+        fake.AddArtifact(fake.BuildAt("ANYFS-BUILD", 1).JobRuns[0], "Marker", singleFile: true).Files["done.flag"] = [];
+        var log = new LineLogger();
+        using var context = new TestSourceContext(logger: log);
+        await using var source = await StartAsync(fake, BambooSeed.Settings(fake, "/browse/ANYFS-BUILD"), context);
+        await NamesAsync(source, Job);
+        var asked = fake.Requests.Count;
+        CollectionAssert.AreEqual(FirstJobs.Append("done.flag 0").ToArray(), await ShownAsync(source, Artifacts));
+
+        var asks = fake.Requests.Skip(asked).ToList();
+        Assert.AreEqual(2, asks.Count(r => r == AskFor("Marker/done.flag")), "its first byte, which it has none of, then the whole: " + string.Join("; ", asks));
+        Assert.AreEqual(4, fake.Ranged.Count, "each artifact by its first byte");
+        CollectionAssert.AreEqual(OtherJobs, await ShownAsync(source, OtherArtifacts));
+        Assert.AreEqual(6, fake.Ranged.Count, "and the next ones too: " + string.Join("; ", fake.Ranged));
+        Assert.AreEqual(0, (await ReadAsync(source, Artifacts + "/done.flag")).Length);
+        Assert.IsFalse(log.Lines.Any(l => l.Contains("asked for whole from now on", StringComparison.Ordinal)), "nothing is said against the server: " + log);
+    }
+
+    [TestMethod]
+    [DataRow(403, DisplayName = "403")]
+    [DataRow(404, DisplayName = "404")]
+    public async Task AnAddressRefusedEitherWayFailsAsItDidAndSaysNothingOfTheServer(int status)
+    {
+        // An artifact that is not there, or not to this account, refuses its first byte and the whole alike. The
+        // listing fails as it did, and that is no word on what the server makes of a range: the next artifacts are
+        // asked for by their first byte still
+        var fake = LabWithLargeFiles();
+        fake.Fault = r => r.Url.AbsolutePath.EndsWith("/Installer/setup.bin", StringComparison.Ordinal) ? new FakeAtlassian.Response(status, "<html>No</html>"u8.ToArray(), "text/html") : null;
+        var log = new LineLogger();
+        using var context = new TestSourceContext(logger: log);
+        await using var source = await StartAsync(fake, BambooSeed.Settings(fake, "/browse/ANYFS-BUILD"), context);
+        await NamesAsync(source, Job);
+        var failed = await Assert.ThrowsExactlyAsync<VfsException>(async () => await NamesAsync(source, Artifacts));
+        Assert.AreEqual(status == 404 ? VfsError.NotFound : VfsError.AccessDenied, failed.Error);
+        Assert.AreEqual(2, fake.Requests.Count(r => r == AskFor("Installer/setup.bin")), "by its first byte, then whole");
+        Assert.AreEqual(3, fake.Ranged.Count, "each artifact by its first byte: " + string.Join("; ", fake.Ranged));
+        CollectionAssert.AreEqual(OtherJobs, await ShownAsync(source, OtherArtifacts));
+        Assert.AreEqual(5, fake.Ranged.Count, "and the next ones too: " + string.Join("; ", fake.Ranged));
+        Assert.IsFalse(log.Lines.Any(l => l.Contains("asked for whole from now on", StringComparison.Ordinal)), "nothing is said against the server: " + log);
+    }
+
+    [TestMethod]
+    public async Task APageServedInPlaceOfAnArtifactIsTakenAsItWasBefore()
+    {
+        // Where a sign-in proxy stands in front of the server, a session that lapsed is answered with the proxy's
+        // page, at 200, for the first byte as for the whole. It was read as the artifact's page before, an artifact
+        // with nothing in it, and is still: one request, and no word on what the server makes of a range
+        var fake = LabWithLargeFiles();
+        fake.Fault = r => r.Url.AbsolutePath.EndsWith("/Installer/setup.bin", StringComparison.Ordinal) ? FakeAtlassian.Response.Html("<html><body><form action=\"/sso/login\">Sign in</form></body></html>") : null;
+        await using var source = await StartAsync(fake, BambooSeed.Settings(fake, "/browse/ANYFS-BUILD"));
+        await NamesAsync(source, Job);
+        var asked = fake.Requests.Count;
+        CollectionAssert.AreEqual(new[] { "Reports/", "app.exe 5", "Installer/" }, await ShownAsync(source, Artifacts));
+        var asks = fake.Requests.Skip(asked).ToList();
+        Assert.AreEqual(3, asks.Count, "one request an artifact: " + string.Join("; ", asks));
+        Assert.AreEqual(3, fake.Ranged.Count, "each by its first byte");
+        CollectionAssert.AreEqual(OtherJobs, await ShownAsync(source, OtherArtifacts));
+        Assert.AreEqual(5, fake.Ranged.Count, "and the next ones too");
+    }
+
+    [TestMethod]
+    public async Task AServerThatDoesNotTakeTheSignInIsNotAskedForTheWholeAsWell()
+    {
+        // A sign-in the server no longer takes is refused for the whole as for the first byte, and a server that is not
+        // there answers neither: the address is asked for once, as it was, and the listing fails as it did. (Once the
+        // host's first request has been answered: that one is asked for whole whatever it came to, below)
+        var fake = LabWithLargeFiles();
+        fake.Fault = r => r.Url.AbsolutePath.EndsWith("/Installer/setup.bin", StringComparison.Ordinal) ? FakeAtlassian.Response.Message(401, "Client must be authenticated to access this resource.") : null;
+        await using var source = await StartAsync(fake, BambooSeed.Settings(fake, "/browse/ANYFS-BUILD"));
+        CollectionAssert.AreEqual(OtherJobs, await ShownAsync(source, OtherArtifacts));
+        await NamesAsync(source, Job);
+        var failed = await Assert.ThrowsExactlyAsync<VfsException>(async () => await NamesAsync(source, Artifacts));
+        Assert.AreEqual(VfsError.Unavailable, failed.Error);
+        Assert.AreEqual(1, fake.Ranged.Count(r => r == AskFor("Installer/setup.bin")), "asked for by its first byte");
+        Assert.AreEqual(1, fake.Requests.Count(r => r == AskFor("Installer/setup.bin")), "and not a second time");
+    }
+
+    [TestMethod]
+    public async Task AHostsFirstRequestIsAskedForWholeEvenWhereTheServerCannotBeHad()
+    {
+        // What reads as a server that cannot be had may be a host's answer to the Range alone, so the first request of
+        // a host is asked for whole after it too, once. Where the whole fares the same, the listing fails as it did,
+        // the requests after it are asked once each, and nothing is held against the host
+        var fake = LabWithLargeFiles();
+        var refusing = true;
+        fake.Fault = r => refusing && r.Url.AbsolutePath.Contains("/artifact/TEST/", StringComparison.Ordinal) ? FakeAtlassian.Response.Message(401, "Client must be authenticated to access this resource.") : null;
+        var log = new LineLogger();
+        using var context = new TestSourceContext(logger: log);
+        await using var source = await StartAsync(fake, BambooSeed.Settings(fake, "/browse/ANYFS-BUILD"), context);
+        var failed = await Assert.ThrowsExactlyAsync<VfsException>(async () => await NamesAsync(source, OtherArtifacts));
+        Assert.AreEqual(VfsError.Unavailable, failed.Error);
+        var asks = fake.Requests.Where(r => r.Contains("/artifact/TEST/", StringComparison.Ordinal)).ToList();
+        Assert.AreEqual(2, fake.Ranged.Count, "each of the two artifacts by its first byte: " + string.Join("; ", fake.Ranged));
+        Assert.AreEqual(3, asks.Count, "and the first of them whole as well: " + string.Join("; ", asks));
+
+        refusing = false;
+        CollectionAssert.AreEqual(FirstJobs, await ShownAsync(source, Artifacts));
+        Assert.AreEqual(5, fake.Ranged.Count, "the next are asked for by their first byte: " + string.Join("; ", fake.Ranged));
+        Assert.IsFalse(log.Lines.Any(l => l.Contains("asked for whole from now on", StringComparison.Ordinal)), "nothing is said against the server: " + log);
+    }
+
     [TestMethod]
     [DataRow("token", DisplayName = "a personal access token")]
     [DataRow("basic", DisplayName = "Basic authentication")]

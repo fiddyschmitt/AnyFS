@@ -19,6 +19,7 @@ internal abstract class FakeAtlassian
 {
     private readonly ConcurrentDictionary<string, string> _sessions = new(StringComparer.Ordinal);
     private int _nextSession;
+    private long _bodyBytes;
 
     protected FakeAtlassian(string origin, string root, string typeId, string version)
     {
@@ -56,6 +57,18 @@ internal abstract class FakeAtlassian
     /// HEAD's without a Content-Length, and a GET's body of a length known only when it has all come.
     /// </summary>
     public Func<Uri, bool>? SaysNoLength { get; set; }
+
+    /// <summary>
+    /// Whether a request for part of a file (a Range) is answered with that part (206), as a server that keeps to ranges
+    /// answers; off, the Range is not looked at and the whole comes (200), as from one that does not.
+    /// </summary>
+    public bool HonoursRanges { get; set; } = true;
+
+    /// <summary>Every request that came with a Range, oldest first, as <see cref="Requests"/> names it.</summary>
+    public ConcurrentQueue<string> Ranged { get; } = new();
+
+    /// <summary>The bytes of every body sent in answer so far (none for a HEAD): what a client pays for whether it reads them or not.</summary>
+    public long BodyBytes => Interlocked.Read(ref _bodyBytes);
 
     /// <summary>Whether Basic authentication is taken on REST calls (off by default in Jira 11 and new Confluence 10).</summary>
     public bool BasicAllowed { get; set; }
@@ -282,12 +295,24 @@ internal abstract class FakeAtlassian
     /// <summary>A REST answer that needs a signed-in account, for nobody: 401, or (a site open to anyone) what the anonymous user may see.</summary>
     protected Response? Unauthenticated(Account? user) => user is null && !Anonymous ? Response.Message(401, "Client must be authenticated to access this resource.") : null;
 
-    /// <summary>Bytes from an offset, as a server honouring Range answers (206), else whole (200).</summary>
+    /// <summary>
+    /// A file's bytes as a server that keeps to Range answers: the part asked for (206, from an offset to the end, or to
+    /// the last byte named), 416 for a part that starts at or past the end (any part of an empty file), else the whole (200).
+    /// </summary>
     protected static Response Bytes(Request request, byte[] content, string type = "application/octet-stream")
     {
-        if (request.Headers.TryGetValue("Range", out var range) && range.StartsWith("bytes=", StringComparison.Ordinal) && long.TryParse(range[6..].Split('-')[0], out var from) && from < content.Length)
+        if (request.Headers.TryGetValue("Range", out var range) && range.StartsWith("bytes=", StringComparison.Ordinal) && range[6..].Split('-') is [var first, var last] && long.TryParse(first, out var from))
         {
-            return new Response(206, content[(int)from..], type, new Dictionary<string, string> { ["Content-Range"] = $"bytes {from}-{content.Length - 1}/{content.Length}" });
+            if (from >= content.Length)
+            {
+                return new Response(416, [], type, new Dictionary<string, string> { ["Content-Range"] = $"bytes */{content.Length}" });
+            }
+
+            var to = long.TryParse(last, out var named) ? Math.Min(named, content.Length - 1) : content.Length - 1;
+            if (to >= from)
+            {
+                return new Response(206, content[(int)from..(int)(to + 1)], type, new Dictionary<string, string> { ["Content-Range"] = $"bytes {from}-{to}/{content.Length}" });
+            }
         }
 
         return new Response(200, content, type);
@@ -329,6 +354,15 @@ internal abstract class FakeAtlassian
 
             var raw = url.GetComponents(UriComponents.Path, UriFormat.UriEscaped);
             var segments = raw.Split('/', StringSplitOptions.RemoveEmptyEntries).Select(Uri.UnescapeDataString).ToArray();
+            if (headers.ContainsKey("Range"))
+            {
+                fake.Ranged.Enqueue($"{message.Method.Method} /{string.Join('/', segments)}{url.Query}");
+                if (!fake.HonoursRanges)
+                {
+                    headers.Remove("Range");
+                }
+            }
+
             var query = (url.Query.Length > 1 ? url.Query[1..] : "").Split('&', StringSplitOptions.RemoveEmptyEntries)
                 .Select(p => p.Split('=', 2)).GroupBy(p => Uri.UnescapeDataString(p[0]), StringComparer.Ordinal)
                 .ToDictionary(g => g.Key, g => g.First().Length > 1 ? Uri.UnescapeDataString(g.First()[1].Replace('+', ' ')) : "", StringComparer.Ordinal);
@@ -336,6 +370,7 @@ internal abstract class FakeAtlassian
             var answer = elsewhere ? fake.AnswerElsewhere(request) : fake.Answer(request);
             var noLength = fake.SaysNoLength?.Invoke(url) == true;
             var sent = message.Method == HttpMethod.Head ? [] : answer.Body;
+            Interlocked.Add(ref fake._bodyBytes, sent.Length);
             var response = new HttpResponseMessage((HttpStatusCode)answer.Status) { RequestMessage = message, Content = noLength ? new StreamContent(new OfNoLength(sent)) : new ByteArrayContent(sent) };
             if (answer.ContentType is not null)
             {

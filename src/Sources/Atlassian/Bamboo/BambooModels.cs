@@ -212,3 +212,8 @@ internal sealed record BmBuild(BmResult Result, IReadOnlyList<BmJobResult> Jobs,
 
 /// <summary>An entry of an artifact's folder, from the page Bamboo shows for it: a file, or a folder below it.</summary>
 internal sealed record BmArtifactEntry(string Name, bool IsDirectory, Uri Url);
+
+/// <summary>What an artifact's address serves: a page of files (Bamboo shows one for a folder), or a file.</summary>
+/// <param name="Page">What the page links below its own address; null where the address serves a file.</param>
+/// <param name="Length">A file's length, where the answer to a request for its first byte said it; null where none did, and for a page.</param>
+internal sealed record BmServed(List<BmArtifactEntry>? Page, long? Length);

@@ -39,6 +39,15 @@ internal sealed class FakeBamboo(string origin = "https://bamboo.fake.test", str
     /// </summary>
     public bool LinksByAnotherName { get; set; }
 
+    /// <summary>
+    /// Whether the page shown for an artifact's folder is sent in parts too where a part is asked for, as a server that
+    /// keeps to Range on everything it sends; off, a page comes whole whatever was asked, as one made as it is asked for.
+    /// </summary>
+    public bool RangesOnPages { get; set; }
+
+    /// <summary>Whether a build's result says how large each of its artifacts is; off, it names them and their links alone.</summary>
+    public bool ArtifactSizesSaid { get; set; } = true;
+
     /// <summary>Every request the artifact store answered, oldest first, a sign-in header it came with named after it: "GET /browse/... [Authorization]".</summary>
     public ConcurrentQueue<string> ArtifactStoreRequests { get; } = new();
 
@@ -335,11 +344,12 @@ internal sealed class FakeBamboo(string origin = "https://bamboo.fake.test", str
     }
 
     /// <summary>An artifact's file, or the page Bamboo shows for a folder of it: links to what is in it.</summary>
-    private static Response ArtifactAnswer(Request request, Artifact artifact, string filePath)
+    private Response ArtifactAnswer(Request request, Artifact artifact, string filePath)
     {
         if (artifact.Files.TryGetValue(filePath, out var bytes))
         {
-            return Bytes(request, bytes);
+            // a file's kind by its name, as a server says it: a file of HTML is HTML, as a page is
+            return Bytes(request, bytes, filePath.EndsWith(".html", StringComparison.OrdinalIgnoreCase) ? "text/html" : "application/octet-stream");
         }
 
         if (artifact.SingleFile)
@@ -376,7 +386,7 @@ internal sealed class FakeBamboo(string origin = "https://bamboo.fake.test", str
         }
 
         sb.Append("</table></body></html>");
-        return Response.Html(sb.ToString());
+        return RangesOnPages ? Bytes(request, Encoding.UTF8.GetBytes(sb.ToString()), "text/html;charset=UTF-8") : Response.Html(sb.ToString());
     }
 
     private Plan? FindPlan(Account? user, string key) => AllPlans().FirstOrDefault(p => p.Key.Equals(key, StringComparison.OrdinalIgnoreCase) && CanSee(user, p.Project));
@@ -546,14 +556,22 @@ internal sealed class FakeBamboo(string origin = "https://bamboo.fake.test", str
             json["artifacts"] = new JsonObject
             {
                 ["size"] = r.Artifacts.Count,
-                ["artifact"] = new JsonArray(r.Artifacts.Select(a => (JsonNode)new JsonObject
+                ["artifact"] = new JsonArray(r.Artifacts.Select(a =>
                 {
-                    ["name"] = a.Name,
-                    ["link"] = new JsonObject { ["href"] = ArtifactHref(r, a), ["rel"] = "self" },
-                    ["producerJobKey"] = r.JobKey,
-                    ["shared"] = a.Shared,
-                    ["size"] = a.Size,
-                    ["prettySizeDescription"] = $"{a.Size} bytes",
+                    var artifact = new JsonObject
+                    {
+                        ["name"] = a.Name,
+                        ["link"] = new JsonObject { ["href"] = ArtifactHref(r, a), ["rel"] = "self" },
+                        ["producerJobKey"] = r.JobKey,
+                        ["shared"] = a.Shared,
+                    };
+                    if (ArtifactSizesSaid)
+                    {
+                        artifact["size"] = a.Size;
+                        artifact["prettySizeDescription"] = $"{a.Size} bytes";
+                    }
+
+                    return (JsonNode)artifact;
                 }).ToArray()),
             };
         }
