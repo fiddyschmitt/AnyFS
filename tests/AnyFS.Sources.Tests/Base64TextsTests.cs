@@ -98,7 +98,8 @@ public class Base64TextsTests
         var small = Bytes(2_000, 6);
         fake.AddMessage(inbox, "Two attachments of two sizes", ("Adele Vance", "adelev@fake.test"), new DateTimeOffset(2026, 6, 1, 9, 0, 0, TimeSpan.Zero), "<p>See attached.</p>",
             [new FakeExchange.Attachment("big.bin", "application/octet-stream", big, false, null), new FakeExchange.Attachment("small.bin", "application/octet-stream", small, false, null)]);
-        var settings = new OutlookSettings { Path = "https://exchange.fake.test/owa", Username = @"FAKE\jane", Password = "pw", TrustAnyCertificate = true, RefreshMinutes = 0 };
+        // a Windows account by its name and password: left to the default, the sign-in is "as yourself", which Windows alone has
+        var settings = new OutlookSettings { Path = "https://exchange.fake.test/owa", SignInMethod = OutlookSettings.Windows, Username = @"FAKE\jane", Password = "pw", TrustAnyCertificate = true, RefreshMinutes = 0 };
         using var context = new TestSourceContext("outlook");
         await using var source = new OutlookSource(settings, fake.StandIn());
         await source.InitialiseAsync(context, CancellationToken.None);
