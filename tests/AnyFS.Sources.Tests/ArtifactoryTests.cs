@@ -258,12 +258,33 @@ public class ArtifactoryTests
     }
 
     [TestMethod]
-    public async Task AReferenceTokenSignsInWithoutNamingItsAccount()
+    public async Task AReferenceTokenSignsInAndTheAccessServiceSaysWhoseItIs()
     {
+        // nothing in a reference token says whose it is: the access service is asked, of the token itself
         var fake = ArtifactorySeed.Lab();
         fake.Accounts.First(a => a.Name == "tester").Tokens.Add("cmVmdGtuOjAxOjAwMDAwMDAwMDA6ZmFrZQ");
         await using var source = await StartAsync(fake, ArtifactorySeed.Settings(fake, token: "cmVmdGtuOjAxOjAwMDAwMDAwMDA6ZmFrZQ"));
-        Assert.IsNull(source.Session.User, "nothing in the token says, and the platform's own call is its pages'");
+        Assert.AreEqual("tester", source.Session.User);
+        Assert.AreEqual(1, fake.Count("/access/api/v1/tokens/me"), string.Join("\n", fake.Requests));
+        Assert.AreEqual(0, fake.Count("/ui/api/v1/ui/auth/current"), "the pages' own call goes by their session, and says nobody of a token");
+        CollectionAssert.Contains(await NamesAsync(source, ""), "generic-local");
+
+        // a signed token names its account itself, and nothing is asked
+        var signed = ArtifactorySeed.Lab();
+        await using var named = await StartAsync(signed, ArtifactorySeed.Settings(signed));
+        Assert.AreEqual("tester", named.Session.User);
+        Assert.AreEqual(0, signed.Count("/access/api/v1/tokens/me"));
+    }
+
+    [TestMethod]
+    public async Task AReferenceTokenSignsInUnnamedWhereTheServerHasNoCallThatSaysWhoseItIs()
+    {
+        // an Artifactory before the platform: the sign-in stands, its account unnamed
+        var fake = ArtifactorySeed.Lab();
+        fake.TokensSayWhose = false;
+        fake.Accounts.First(a => a.Name == "tester").Tokens.Add("cmVmdGtuOjAxOjAwMDAwMDAwMDA6ZmFrZQ");
+        await using var source = await StartAsync(fake, ArtifactorySeed.Settings(fake, token: "cmVmdGtuOjAxOjAwMDAwMDAwMDA6ZmFrZQ"));
+        Assert.IsNull(source.Session.User);
         Assert.AreEqual("the access token", source.Session.Who);
         CollectionAssert.Contains(await NamesAsync(source, ""), "generic-local");
     }
@@ -286,6 +307,7 @@ public class ArtifactoryTests
         CollectionAssert.Contains(await NamesAsync(source, ""), "generic-local");
         Assert.AreEqual(0, withBearer);
         Assert.IsTrue(withKey > 0);
+        Assert.AreEqual(0, fake.Count("/access/api/v1/tokens/me"), "a key is no sign-in to the access service: it is not asked whose");
     }
 
     [TestMethod]

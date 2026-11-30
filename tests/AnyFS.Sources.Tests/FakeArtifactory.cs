@@ -118,6 +118,9 @@ internal sealed class FakeArtifactory(string origin = "https://artifactory.fake.
     /// <summary>Whether the platform has JFrog's client sign-in (an Artifactory before 7.64 has not: its calls are not there).</summary>
     public bool ClientSignIn { get; set; } = true;
 
+    /// <summary>Whether the access service says whose a token is (<c>access/api/v1/tokens/me</c>); an Artifactory before the platform has no such call.</summary>
+    public bool TokensSayWhose { get; set; } = true;
+
     /// <summary>How long a token the client sign-in or a renewal gives lasts: a year, as the lab's 7.161 gave them.</summary>
     public TimeSpan ClientTokenLasts { get; set; } = TimeSpan.FromDays(365);
 
@@ -641,6 +644,39 @@ internal sealed class FakeArtifactory(string origin = "https://artifactory.fake.
             }
 
             return AccessError(404, "NOT_FOUND", "Not Found");
+        }
+
+        if (full == "/access/api/v1/tokens/me" && request.Method == "GET")
+        {
+            // whose the token asked with is, as the lab's 7.161 answered: of a signed token and of a reference token
+            // alike, and nothing but a token signs in here (an API key in Artifactory's own header is no sign-in)
+            if (!TokensSayWhose)
+            {
+                return Response.Text("404 page not found", 404);
+            }
+
+            var asking = request.Headers.TryGetValue("Authorization", out var with) && with.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) ? with[7..].Trim() : null;
+            if (asking is null)
+            {
+                return AccessError(401, "UNAUTHORIZED", "Authentication required");
+            }
+
+            var whose = _access.TryGetValue(asking, out var signed) ? (signed.Until > Now ? signed.Name : null) : Accounts.FirstOrDefault(a => a.Tokens.Contains(asking))?.Name;
+            if (whose is null)
+            {
+                return AccessError(401, "UNAUTHORIZED", _revoked.ContainsKey(asking) ? "Invalid token, revoked" : "Invalid token, parse");
+            }
+
+            return Response.Json(new JsonObject
+            {
+                ["token_id"] = Guid.NewGuid().ToString("D"),
+                ["subject"] = $"jfac@01fake/users/{whose}",
+                ["issued_at"] = Now.ToUnixTimeSeconds(),
+                ["issuer"] = "jfac@01fake",
+                ["audience"] = "*@*",
+                ["refreshable"] = false,
+                ["scope"] = "applied-permissions/user",
+            });
         }
 
         if (full == "/access/api/v1/tokens" && request.Method == "POST")

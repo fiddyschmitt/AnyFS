@@ -267,7 +267,7 @@ internal sealed class ArtifactorySession : IDisposable, IRequestSession
                 }
 
                 await CheckAsync("the access token: it may have expired or been revoked", ct).ConfigureAwait(false);
-                User = NameIn(Settings.Token) ?? await NameFromPlatformAsync(ct).ConfigureAwait(false);
+                User = NameIn(Settings.Token) ?? (IsApiKey(Settings.Token) ? null : await NameFromAccessAsync(ct).ConfigureAwait(false));
                 How = IsApiKey(Settings.Token) ? "with an API key" : "with an access token";
                 break;
 
@@ -377,8 +377,11 @@ internal sealed class ArtifactorySession : IDisposable, IRequestSession
         => Interlocked.Exchange(ref _checked, null) is { } taken && Environment.TickCount64 - taken.At <= fresh.TotalMilliseconds ? taken.Repositories : null;
 
     /// <summary>The account a signed token names (its subject, <c>…/users/name</c>); null for a token that says nothing (a reference token, an API key).</summary>
-    internal static string? NameIn(string token)
-        => Claims(token, c => c.Str("sub") is { } subject && subject.LastIndexOf("/users/", StringComparison.Ordinal) is var users and >= 0 && subject.Length > users + 7 ? subject[(users + 7)..] : null);
+    internal static string? NameIn(string token) => Claims(token, c => NameOf(c.Str("sub")));
+
+    /// <summary>The account a token's subject names (<c>…/users/name</c>); null for one that names none.</summary>
+    private static string? NameOf(string? subject)
+        => subject is not null && subject.LastIndexOf("/users/", StringComparison.Ordinal) is var users and >= 0 && subject.Length > users + 7 ? subject[(users + 7)..] : null;
 
     /// <summary>When a signed token runs out (its <c>exp</c>); null for one that does not say, or does not run out.</summary>
     internal static DateTimeOffset? ExpiryOf(string token) => Claims(token, c => c.Long("exp") is > 0 and var exp ? DateTimeOffset.FromUnixTimeSeconds(exp) : (DateTimeOffset?)null);
@@ -392,16 +395,20 @@ internal sealed class ArtifactorySession : IDisposable, IRequestSession
     internal static bool IsApiKey(string token) => token.StartsWith("AKC", StringComparison.Ordinal) && !token.Contains('.');
 
     /// <summary>
-    /// The signed-in account as the platform's own pages learn it (<c>ui/api/v1/ui/auth/current</c>), for a sign-in that does
-    /// not name it; null where the platform does not say (an Artifactory before the platform, a server that keeps the call
-    /// to its pages), or says nobody.
+    /// The account a token belongs to as the access service says it of the token it is asked with
+    /// (<c>access/api/v1/tokens/me</c>, whose subject names it), for a token that does not name it itself: a reference
+    /// token. Null where the service does not say: an Artifactory before the platform, which has no such call.
+    /// <para>
+    /// The platform's pages have a call of their own for who is signed in (<c>ui/api/v1/ui/auth/current</c>), which was
+    /// asked here before. It goes by the pages' session and says "anonymous" of any token, and the lab's 7.161 took three
+    /// minutes over a reference token it had not seen (1-Dec-2026): a start waited that long to learn nothing.
+    /// </para>
     /// </summary>
-    private async Task<string?> NameFromPlatformAsync(CancellationToken ct)
+    private async Task<string?> NameFromAccessAsync(CancellationToken ct)
     {
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(Platform, "ui/api/v1/ui/auth/current"));
-            request.Headers.TryAddWithoutValidation("X-Requested-With", "XMLHttpRequest");
+            using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(Platform, "access/api/v1/tokens/me"));
             await AuthorizeAsync(request, ct).ConfigureAwait(false);
             using var response = await Http.SendAsync(request, ct).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode || response.Content.Headers.ContentType?.MediaType?.Contains("json", StringComparison.OrdinalIgnoreCase) != true)
@@ -410,7 +417,7 @@ internal sealed class ArtifactorySession : IDisposable, IRequestSession
             }
 
             using var doc = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false), cancellationToken: ct).ConfigureAwait(false);
-            return doc.RootElement.Str("name") is { Length: > 0 } name && !name.Equals("anonymous", StringComparison.OrdinalIgnoreCase) ? name : null;
+            return doc.RootElement.ValueKind == JsonValueKind.Object ? NameOf(doc.RootElement.Str("subject")) : null;
         }
         catch (Exception ex) when (ex is JsonException || IsNoAnswer(ex, ct))
         {
