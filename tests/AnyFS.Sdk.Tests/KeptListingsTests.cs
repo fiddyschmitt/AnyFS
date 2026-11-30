@@ -547,6 +547,125 @@ public class KeptListingsTests
         Assert.AreEqual(0, Listed("docs/sub"));
     }
 
+    /// <summary>
+    /// A source that can tell what changed below a stamped folder is asked that when the stamp has moved, and those
+    /// listings alone are kept anew: the rest stands as where the stamp holds, unread. The folder was read whole again,
+    /// every listing of it made and compared, for one change in it (the review of 21-Nov-2026, P12).
+    /// </summary>
+    [TestMethod]
+    public async Task AStampedFolderWhoseSourceTellsWhatChangedKeepsThoseListingsAndLeavesTheRest()
+    {
+        var stamp = "1";
+        var asked = new List<(string Folder, string Held)>();
+        var whole = 0;
+        TreeChanges? changes = null;
+        var options = new KeptListingsOptions
+        {
+            WalkEvery = TimeSpan.Zero,
+            Parallelism = 1,
+            MaxInFlight = 1,
+            StampOf = (folder, _, _) => ValueTask.FromResult(folder == "docs" ? stamp : null),
+            ListTree = (folder, _) =>
+            {
+                if (folder != "docs")
+                {
+                    return Task.FromResult<IReadOnlyDictionary<string, IReadOnlyList<VfsEntry>>?>(null);
+                }
+
+                whole++;
+                return Task.FromResult<IReadOnlyDictionary<string, IReadOnlyList<VfsEntry>>?>(_tree.Where(p => p.Key.StartsWith("docs", StringComparison.Ordinal)).ToDictionary(p => p.Key, p => (IReadOnlyList<VfsEntry>)p.Value.ToList()));
+            },
+            ChangesOf = (folder, held, _) =>
+            {
+                asked.Add((folder, held));
+                return Task.FromResult(changes);
+            },
+        };
+        await using var kept = Kept(new SourceCounters(), options);
+        await kept.WalkAsync(new SourceCounters(), full: false, CancellationToken.None);
+        Assert.AreEqual((1, 0), (whole, asked.Count), "nothing held of it yet: read whole, and not asked what changed");
+
+        // the stamp holds: nothing asked at all
+        await kept.WalkAsync(new SourceCounters(), full: false, CancellationToken.None);
+        Assert.AreEqual((1, 0), (whole, asked.Count));
+
+        // a file added in docs/sub: its listing alone is given, and kept
+        stamp = "2";
+        _tree["docs/sub"] = [VfsEntry.File("c.txt", 3), VfsEntry.File("d.txt", 4)];
+        changes = new TreeChanges(new Dictionary<string, IReadOnlyList<VfsEntry>> { ["docs/sub"] = _tree["docs/sub"] }, []);
+        var counters = new SourceCounters();
+        await kept.WalkAsync(counters, full: false, CancellationToken.None);
+        CollectionAssert.AreEqual(new[] { ("docs", "1") }, asked, "asked once, with the stamp that was held");
+        Assert.AreEqual(1, whole, "not read whole again");
+        Assert.AreEqual((0, 0), (Listed("docs"), Listed("docs/sub")), "and no folder of it listed alone");
+        CollectionAssert.AreEqual(new[] { "c.txt", "d.txt" }, kept.Cache.Held("docs/sub")!.Select(e => e.Name).ToArray());
+        Assert.AreEqual("2", kept.Cache.StampHeld("docs"), "the stamp read now is on the folder, whose own listing stands");
+        Assert.AreEqual((7L, 3L), (counters.FilesKnown, counters.DirectoriesKnown), "counted whole: what changed and what was left");
+
+        // a folder that goes by another name now, and one that is new with no listing given for it: the old one is let
+        // go with what was below it, and the new one walked as any folder with no listing held
+        stamp = "3";
+        _tree.TryRemove("docs/sub", out _);
+        _tree["docs"] = [VfsEntry.Directory("sub2"), VfsEntry.Directory("fresh"), VfsEntry.File("a.txt", 1), VfsEntry.File("b.txt", 2)];
+        _tree["docs/sub2"] = [VfsEntry.File("c.txt", 3)];
+        _tree["docs/fresh"] = [VfsEntry.File("f.txt", 6)];
+        changes = new TreeChanges(new Dictionary<string, IReadOnlyList<VfsEntry>> { ["docs"] = _tree["docs"], ["docs/sub2"] = _tree["docs/sub2"] }, ["docs/sub"]);
+        counters = new SourceCounters();
+        await kept.WalkAsync(counters, full: false, CancellationToken.None);
+        Assert.IsNull(kept.Cache.Held("docs/sub"), "gone");
+        Assert.AreEqual("c.txt", kept.Cache.Held("docs/sub2")!.Single().Name);
+        Assert.AreEqual((0, 0, 1), (Listed("docs"), Listed("docs/sub2"), Listed("docs/fresh")), "the folder no listing came for is listed, alone");
+        Assert.AreEqual("3", kept.Cache.StampHeld("docs"));
+        Assert.AreEqual((7L, 4L), (counters.FilesKnown, counters.DirectoriesKnown));
+        Assert.AreEqual(1, whole);
+
+        // a source that cannot tell this time, and one that fails at it: read whole, as a folder whose stamp moved was
+        stamp = "4";
+        changes = null;
+        await kept.WalkAsync(new SourceCounters(), full: false, CancellationToken.None);
+        Assert.AreEqual(2, whole);
+        Assert.AreEqual("4", kept.Cache.StampHeld("docs"));
+
+        // and a walk that lists every folder whatever its stamp does not ask
+        asked.Clear();
+        stamp = "5";
+        changes = new TreeChanges(new Dictionary<string, IReadOnlyList<VfsEntry>>(), []);
+        await kept.WalkAsync(new SourceCounters(), full: true, CancellationToken.None);
+        Assert.AreEqual((3, 0), (whole, asked.Count));
+    }
+
+    [TestMethod]
+    public async Task ASourceThatFailsToTellWhatChangedHasItsFolderReadWhole()
+    {
+        var stamp = "1";
+        var whole = 0;
+        var options = new KeptListingsOptions
+        {
+            WalkEvery = TimeSpan.Zero,
+            Parallelism = 1,
+            StampOf = (folder, _, _) => ValueTask.FromResult(folder == "docs" ? stamp : null),
+            ListTree = (folder, _) =>
+            {
+                if (folder != "docs")
+                {
+                    return Task.FromResult<IReadOnlyDictionary<string, IReadOnlyList<VfsEntry>>?>(null);
+                }
+
+                whole++;
+                return Task.FromResult<IReadOnlyDictionary<string, IReadOnlyList<VfsEntry>>?>(new Dictionary<string, IReadOnlyList<VfsEntry>> { ["docs"] = _tree["docs"], ["docs/sub"] = _tree["docs/sub"] });
+            },
+            ChangesOf = (_, _, _) => throw new VfsException(VfsError.Unavailable, "no answer"),
+        };
+        await using var kept = Kept(new SourceCounters(), options);
+        await kept.WalkAsync(new SourceCounters(), full: false, CancellationToken.None);
+        stamp = "2";
+        var counters = new SourceCounters();
+        await kept.WalkAsync(counters, full: false, CancellationToken.None);
+        Assert.AreEqual(2, whole);
+        Assert.AreEqual("2", kept.Cache.StampHeld("docs"));
+        Assert.AreEqual(6L, counters.FilesKnown);
+    }
+
     [TestMethod]
     public async Task ATreeReadAtOnceCanStampEveryFolderSoALaterWalkListsOnlyTheOnesThatChanged()
     {

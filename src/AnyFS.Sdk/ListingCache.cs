@@ -490,6 +490,82 @@ public sealed class ListingCache
         }
     }
 
+    /// <summary>
+    /// Keeps what changed at <paramref name="root"/> and below it, as a walk has it from a source that can tell
+    /// (<see cref="KeptListingsOptions.ChangesOf"/>): each listing of <paramref name="changed"/> in place of what is
+    /// held for its path, the folders of <paramref name="gone"/> let go with everything held below them, and
+    /// <paramref name="stamp"/> on the root's. Every other listing held below the root stands as it is, and none of them
+    /// is read for it: a tree kept whole (<see cref="KeepTree(string, IReadOnlyDictionary{string, IReadOnlyList{VfsEntry}}, string?)"/>)
+    /// reads and compares them all. False, with nothing changed, where the root's own listing is neither held nor among
+    /// those changed: there is nothing to put the stamp on, and the root is to be read some other way.
+    /// </summary>
+    public bool KeepChanges(string root, IReadOnlyDictionary<string, IReadOnlyList<VfsEntry>> changed, IReadOnlyCollection<string> gone, string? stamp)
+    {
+        ArgumentNullException.ThrowIfNull(changed);
+        ArgumentNullException.ThrowIfNull(gone);
+
+        // made outside the gate: packing is the bulk of the work
+        var made = new List<(string Path, StoredListing Listing)>(changed.Count);
+        foreach (var (path, listing) in changed)
+        {
+            made.Add((path, Make(listing, path == root ? stamp : null)));
+        }
+
+        lock (_gate)
+        {
+            var rootHeld = changed.ContainsKey(root) ? null : _store.Get(root);
+            if (rootHeld is null && !changed.ContainsKey(root))
+            {
+                return false;
+            }
+
+            foreach (var folder in gone)
+            {
+                foreach (var path in _store.Paths(folder))
+                {
+                    _failures.TryRemove(path, out _);
+                    _letGo.Remove(path);
+                    RemoveLocked(path);
+                }
+            }
+
+            foreach (var (path, listing) in made)
+            {
+                _failures.TryRemove(path, out _);
+                _letGo.Remove(path);
+                if (_store.Get(path) is { } was)
+                {
+                    if (was.SameAs(listing))
+                    {
+                        was.Fetched = listing.Fetched;
+                        continue;
+                    }
+
+                    _store.Replace(path, listing);
+                }
+                else
+                {
+                    _store.Set(path, listing);
+                }
+
+                Changed(path);
+            }
+
+            // the root's own listing as it is held, under the stamp read now
+            if (rootHeld is not null && rootHeld.Stamp != stamp)
+            {
+                var fetched = _time.GetTimestamp();
+                _store.Replace(root, rootHeld.Packed is { } packed
+                    ? new StoredListing(fetched, stamp, packed, rootHeld.Count, rootHeld.Folders)
+                    : new StoredListing(fetched, stamp, rootHeld.List!));
+                Changed(root);
+            }
+
+            TrimIfNeededLocked();
+            return true;
+        }
+    }
+
     /// <summary>Lets go of what is held for <paramref name="path"/> (under the gate); false where nothing was.</summary>
     private bool RemoveLocked(string path)
     {

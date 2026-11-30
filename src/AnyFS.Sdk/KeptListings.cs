@@ -750,7 +750,24 @@ public sealed class KeptListings : IAsyncDisposable
                             continue;
                         }
 
-                        tree = heldAlone && (walk.HeldBelow?.GetValueOrDefault(folder) ?? 0) < ReadAtOnceFrom ? null : await TreeOfAsync(folder, ct).ConfigureAwait(false);
+                        // a stamp that has moved, on a folder whose source can tell what changed below it: those listings
+                        // are kept in place of the ones held, and the rest stands as where the stamp holds
+                        var atOnce = !heldAlone || (walk.HeldBelow?.GetValueOrDefault(folder) ?? 0) >= ReadAtOnceFrom;
+                        if (!walk.Full && atOnce && read && held is not null && stamp is not null
+                            && await ChangesOfAsync(folder, held, ct).ConfigureAwait(false) is { } changes
+                            && Cache.KeepChanges(folder, changes.Listings, changes.Gone, stamp))
+                        {
+                            Interlocked.Increment(ref walk.Listed);
+                            at.Listed(changes.Listings.Values.Sum(l => l.Count));
+                            await KeepHeldAsync(folder, heldAlone, walk, (child, alone) =>
+                            {
+                                within?.Found(1);
+                                pending.Add(child, alone, within);
+                            }, ct).ConfigureAwait(false);
+                            continue;
+                        }
+
+                        tree = !atOnce ? null : await TreeOfAsync(folder, ct).ConfigureAwait(false);
                         if (tree is not null)
                         {
                             entries = [];
@@ -1069,6 +1086,29 @@ public sealed class KeptListings : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// What changed at a folder and below it since the stamp held for it (<see cref="KeptListingsOptions.ChangesOf"/>);
+    /// null where the source has no such way, cannot tell this time, or fails at it: the folder is then read as one
+    /// whose stamp has moved always was, at once where it can be and else alone.
+    /// </summary>
+    private async Task<TreeChanges?> ChangesOfAsync(string folder, string held, CancellationToken ct)
+    {
+        if (_options.ChangesOf is not { } changesOf)
+        {
+            return null;
+        }
+
+        try
+        {
+            return await changesOf(folder, held, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            _logger.LogDebug("{Name}: what changed in '{Folder}' could not be told ({Error}); it is read whole", _options.Name, folder, ex.Message);
+            return null;
+        }
+    }
+
     /// <summary>A folder's stamp now (<see cref="KeptListingsOptions.StampOf"/>, given the one held): whether it could be read, and what it is. Nothing without stamps; one that cannot be read is logged and counts as none.</summary>
     private async ValueTask<(bool Read, string? Stamp)> StampAsync(string folder, string? held, CancellationToken ct)
     {
@@ -1288,6 +1328,22 @@ public sealed record KeptListingsOptions
     /// </summary>
     public Func<string, CancellationToken, Task<IReadOnlyDictionary<string, IReadOnlyList<VfsEntry>>?>>? ListTree { get; init; }
 
+    /// <summary>
+    /// With <see cref="StampOf"/>: for a stamped folder whose stamp has moved since the one given, what is not as it was
+    /// at the folder and below it, where the source can tell that more cheaply than it can read the folder whole (a
+    /// tracker asked for the tickets updated since its last read): <see cref="TreeChanges"/>. The walk keeps those
+    /// listings and lets go of what is gone, and every other listing held below the folder stands, as where the stamp
+    /// holds: a folder it names that has no listing held is walked as any other. Null for a folder it has no such way
+    /// for, or cannot tell this time, which is then read by <see cref="ListTree"/> or alone. Not asked in a walk that
+    /// lists every folder whatever its stamp (<see cref="FullWalkEvery"/>).
+    /// <para>
+    /// Without it one changed ticket had its whole tracker read back from what was held, made again and compared,
+    /// listing by listing: 444 ms and 165 MB allocated for a project of 40,000 issues, in every walk in which anything
+    /// had changed (the review of 21-Nov-2026, P12).
+    /// </para>
+    /// </summary>
+    public Func<string, string, CancellationToken, Task<TreeChanges?>>? ChangesOf { get; init; }
+
     /// <summary>What the log calls the source, at the start of its lines ("sharepoint").</summary>
     public string Name { get; init; } = "source";
 
@@ -1336,3 +1392,14 @@ public sealed record KeptListingsOptions
     /// </summary>
     public TimeSpan FullWalkEvery { get; init; } = TimeSpan.FromDays(1);
 }
+
+/// <summary>
+/// What is not as it was at a stamped folder and below it, as a source that can tell says it to a walk
+/// (<see cref="KeptListingsOptions.ChangesOf"/>).
+/// </summary>
+/// <param name="Listings">
+/// The listings that changed, each whole, by its folder's path: the stamped folder's own where its entries changed
+/// (one added, renamed, gone, or changed in what it says of itself), and those of the folders below it.
+/// </param>
+/// <param name="Gone">The folders that are no longer there, by their paths: let go with everything held below them.</param>
+public sealed record TreeChanges(IReadOnlyDictionary<string, IReadOnlyList<VfsEntry>> Listings, IReadOnlyCollection<string> Gone);

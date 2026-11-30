@@ -318,7 +318,13 @@ Caching is the source's business; the SDK makes the common strategies one-liners
   next walk goes there again. (A folder that fails walk after walk holds the stamp above it up once
   only.) Once a `FullWalkEvery` (a day), a walk lists every folder whatever its stamp, for what a
   stamp does not cover; one in which a folder failed that had not failed in the walk before is still
-  due.
+  due. `ChangesOf` is for a stamped folder whose stamp has moved, where you can tell what changed
+  below it more cheaply than you can read it whole (a tracker asked for the tickets updated since
+  your last read): hand back a `TreeChanges`, the listings that changed, each whole, and the folders
+  that are gone, and the walk keeps those and leaves every other listing held below the folder as it
+  is, unread; a folder it then names with no listing held is walked as any other. Null says you
+  cannot tell this time, and the folder is read by `ListTree` or alone. Jira and Confluence use it:
+  one changed issue no longer costs a walk the whole project's listings.
   `KeepFailures` keeps a
   folder whose listing failed (nothing held for it) answering with that failure at once until the next
   walk, which asks again: a search that lists the tree over and over then pays for a folder the
