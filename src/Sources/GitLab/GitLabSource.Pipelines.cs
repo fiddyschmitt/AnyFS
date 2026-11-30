@@ -92,14 +92,19 @@ public sealed partial class GitLabSource
     /// <summary>How many bytes were kept of archives that came whole, their ends (for tests).</summary>
     internal long WholeArchiveBytesKept => Interlocked.Read(ref _wholeArchiveBytesKept);
 
+    /// <summary>How many entries of jobs' archives were gone through to make their folders (<see cref="ArtifactTree"/>), for tests: each archive's once, when it is read.</summary>
+    internal long ArtifactEntriesLookedAt => Interlocked.Read(ref _artifactEntriesLookedAt);
+
+    private long _artifactEntriesLookedAt;
+
     /// <summary>
     /// A job's artifacts, from the archive's central directory read at its end with ranged requests (spike G: GitLab answers
     /// them with 206), never the whole archive. A server that ignores Range sends the whole archive: it is read as it
     /// comes and its end alone kept, from which the list is read; a directory that begins before what was kept (one
-    /// longer than <see cref="WholeArchiveEndKept"/>) has the archive sent once more. Kept for good: a job's artifacts
-    /// never change.
+    /// longer than <see cref="WholeArchiveEndKept"/>) has the archive sent once more. The list is kept as the folders it
+    /// makes (<see cref="ArtifactTree"/>), for good: a job's artifacts never change.
     /// </summary>
-    internal Task<IReadOnlyList<ZipEntry>> ArtifactsAsync(GlProject project, GlJob job, CancellationToken ct)
+    internal Task<ArtifactTree> ArtifactsAsync(GlProject project, GlJob job, CancellationToken ct)
         => Cache.GetAsync($"artifacts:{project.Id}:{job.Id}", null, async c =>
         {
             // what was kept of an archive that came whole: its end, and where in the archive that begins
@@ -126,22 +131,26 @@ public sealed partial class GitLabSource
                 return at >= kept.Bytes.Length ? [] : kept.Bytes.AsSpan((int)at, (int)Math.Min(length, kept.Bytes.Length - at)).ToArray();
             }
 
+            IReadOnlyList<ZipEntry> entries;
             try
             {
-                return await ZipDirectory.ReadAsync(job.ArchiveSize ?? 0, ReadAsync, c).ConfigureAwait(false);
+                entries = await ZipDirectory.ReadAsync(job.ArchiveSize ?? 0, ReadAsync, c).ConfigureAwait(false);
             }
             catch (InvalidDataException ex)
             {
                 Logger.LogInformation("gitlab: {Project} job {Job}: the artifacts archive could not be listed: {Error}", project.FullPath, job.Id, ex.Message);
-                return (IReadOnlyList<ZipEntry>)[];
+                entries = [];
             }
+
+            Interlocked.Add(ref _artifactEntriesLookedAt, entries.Count);
+            return ArtifactTree.Of(entries);
         }, ct);
 
-    /// <summary>One file of a job's artifacts, which GitLab takes out of the archive; spooled and kept by the job and path.</summary>
-    internal Task<IVfsFile> OpenArtifactAsync(GlProject project, GlJob job, ZipEntry entry, CancellationToken ct)
+    /// <summary>One file of a job's artifacts by its path in the archive, which GitLab takes out of the archive; spooled and kept by the job and path.</summary>
+    internal Task<IVfsFile> OpenArtifactAsync(GlProject project, GlJob job, string inArchive, long size, CancellationToken ct)
     {
-        var path = string.Join('/', entry.Path.Split('/').Select(Uri.EscapeDataString));
-        return Spool.OpenAsync($"gitlab:{Api.Address.Server.Host}:{project.Id}:job:{job.Id}:{entry.Path}", entry.Size,
+        var path = string.Join('/', inArchive.Split('/').Select(Uri.EscapeDataString));
+        return Spool.OpenAsync($"gitlab:{Api.Address.Server.Host}:{project.Id}:job:{job.Id}:{inArchive}", size,
             async c => await ResponseStream.OpenAsync(await Api.OpenAsync($"projects/{project.Id}/jobs/{job.Id}/artifacts/{path}", c).ConfigureAwait(false), c).ConfigureAwait(false), ct);
     }
 

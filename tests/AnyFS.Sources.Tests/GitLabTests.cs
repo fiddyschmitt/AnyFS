@@ -2551,6 +2551,92 @@ public class GitLabPipelineTests
     }
 
     [TestMethod]
+    public async Task AnArchivesEntriesAreGoneThroughOnceHoweverManyOfItsFilesAreOpened()
+    {
+        // each folder of a job's artifacts was made by going through every entry of the archive, and to find a file each
+        // folder on the way to it was listed: a search that opened every file of an archive of N entries went through
+        // the N entries once for each level of each file (the open items of 28-Nov-2026, row 26)
+        var fake = GitLabSeed.Lab();
+        var job = JobOf(fake, 31);
+
+        // names that are not the archive's own: twins in case (files, and folders), names Windows refuses; and levels
+        var added = new[] { "top.txt", "out/Hello.txt", "out/Sub/other.txt", "out/sub/deep/er/a.txt", "out/sub/deep/er/b.txt", "bad:name?/x.txt", "bad_name_/x.txt", "CON/y.txt" };
+        foreach (var path in added)
+        {
+            job.Artifacts[path] = GitLabSeed.Bytes(path);
+        }
+
+        await using var source = await StartAsync(fake);
+        const string artifacts = "pipelines/2 main/build/artifacts";
+        CollectionAssert.AreEqual(new[] { "_CON", "bad_name_ (2)", "bad_name_", "out", "top.txt" }, (await ListAsync(source, artifacts)).Select(e => e.Name).ToArray());
+        var looked = source.ArtifactEntriesLookedAt;
+        Assert.IsTrue(looked >= job.Artifacts.Count, "the archive's entries, to make its folders");
+
+        var files = new List<string>();
+        var pending = new Stack<string>([artifacts]);
+        while (pending.TryPop(out var at))
+        {
+            foreach (var e in await ListAsync(source, at))
+            {
+                (e.IsDirectory ? (Action<string>)pending.Push : files.Add)(VfsPath.Join(at, e.Name));
+            }
+        }
+
+        Assert.AreEqual(job.Artifacts.Count, files.Count);
+        Assert.AreEqual(looked, source.ArtifactEntriesLookedAt, "every folder of the archive from the one pass over its entries");
+
+        // finding the archive's own folder lists the folders above it; finding a file in the archive lists no more
+        var before = source.ListingsToFind;
+        Assert.IsInstanceOfType<ArtifactsFolder>(await source.ResolveAsync(artifacts, CancellationToken.None));
+        var above = source.ListingsToFind - before;
+        var read = new List<string>();
+        foreach (var path in files)
+        {
+            before = source.ListingsToFind;
+            var bytes = await ReadAsync(source, path);
+            Assert.AreEqual(above, source.ListingsToFind - before, path);
+            read.Add(bytes.Length < 100 ? Encoding.UTF8.GetString(bytes) : "");
+        }
+
+        Assert.AreEqual(looked, source.ArtifactEntriesLookedAt, "and no entry of the archive is gone through again");
+        CollectionAssert.IsSubsetOf(added, read, "each file's own bytes, by the name its folder lists it with");
+
+        // in either case, the one that has the name; its twin by the number it was given
+        Assert.AreEqual("out/Hello.txt", Encoding.UTF8.GetString(await ReadAsync(source, artifacts + "/OUT/HELLO.TXT")));
+        Assert.AreEqual("built from abc123\n", Encoding.UTF8.GetString(await ReadAsync(source, artifacts + "/out/hello (2).txt")));
+        Assert.AreEqual("out/Sub/other.txt", Encoding.UTF8.GetString(await ReadAsync(source, artifacts + "/out/sub/other.txt")));
+        Assert.AreEqual("out/sub/deep/er/b.txt", Encoding.UTF8.GetString(await ReadAsync(source, artifacts + "/out/sub (2)/deep/er/b.txt")));
+        Assert.AreEqual("bad:name?/x.txt", Encoding.UTF8.GetString(await ReadAsync(source, artifacts + "/bad_name_ (2)/x.txt")));
+        Assert.AreEqual("CON/y.txt", Encoding.UTF8.GetString(await ReadAsync(source, artifacts + "/_con/y.txt")));
+
+        // what is no file's name finds nothing, and a folder is no file
+        foreach (var none in new[] { "/nothing.txt", "/out/nothing/a.txt", "/out/hello (3).txt", "/CON/y.txt", "/top.txt/x", "/out/sub/deep/er/c.txt" })
+        {
+            var ex = await Assert.ThrowsExactlyAsync<VfsException>(() => source.OpenAsync(artifacts + none, VfsOpenMode.Read, CancellationToken.None), none);
+            Assert.IsTrue(ex.Error is VfsError.NotFound or VfsError.NotADirectory, $"{none}: {ex.Error}");
+        }
+
+        var folder = await Assert.ThrowsExactlyAsync<VfsException>(() => source.OpenAsync(artifacts + "/out/sub (2)/deep", VfsOpenMode.Read, CancellationToken.None));
+        Assert.AreEqual(VfsError.IsADirectory, folder.Error);
+        Assert.AreEqual(looked, source.ArtifactEntriesLookedAt);
+    }
+
+    [TestMethod]
+    public async Task AnArchiveEntryNamedFromTheRootIsUnderAFolderOfNoNameAndNotTheArchiveAgain()
+    {
+        // an entry whose name begins with a slash is under a folder of no name, shown as "_". That folder was made as the
+        // archive's top again, which holds it: a tree without end, and a walk that went down it without end
+        var fake = GitLabSeed.Lab();
+        JobOf(fake, 31).Artifacts["/abs/x.txt"] = GitLabSeed.Bytes("x");
+        await using var source = await StartAsync(fake);
+        const string artifacts = "pipelines/2 main/build/artifacts";
+        CollectionAssert.AreEqual(new[] { "_", "out" }, (await ListAsync(source, artifacts)).Select(e => e.Name).ToArray());
+        CollectionAssert.AreEqual(new[] { "abs" }, (await ListAsync(source, artifacts + "/_")).Select(e => e.Name).ToArray());
+        CollectionAssert.AreEqual(new[] { "x.txt" }, (await ListAsync(source, artifacts + "/_/abs")).Select(e => e.Name).ToArray());
+        Assert.IsInstanceOfType<ArtifactFile>(await source.ResolveAsync(artifacts + "/_/abs/x.txt", CancellationToken.None));
+    }
+
+    [TestMethod]
     public async Task AServerThatIgnoresRangesSendsTheArchiveOnce()
     {
         var fake = GitLabSeed.Lab();
