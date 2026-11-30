@@ -1030,8 +1030,12 @@ public class WinFspMountTests
             stream.Write(Medium, 0, Medium.Length);
             stream.Flush();
             map = MemoryMappedFile.CreateFromFile(stream, null, 0, MemoryMappedFileAccess.Read, HandleInheritability.None, leaveOpen: true);
+            // The view is mapped and nothing of it is read. A page of it read here is brought in from the volume, which
+            // this very process serves: the read waits on the mount's thread, and where that thread needs a garbage
+            // collection to answer, the collection waits on this one, which cannot be stopped while it waits for its
+            // page. Neither ever ends (seen once, 30-Nov-2026: the test run stood for five minutes, one thread at a
+            // whole processor). Only a test maps a file of the volume it serves itself.
             view = map.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read);
-            Assert.AreEqual(Medium[10], view.ReadByte(10));
             stream.Dispose();
             await Task.Delay(1500);
             Assert.AreEqual(0, told.Of("copied.bin").Length, "the view holds WinFsp's close back: " + string.Join(", ", told.Of("copied.bin")));
