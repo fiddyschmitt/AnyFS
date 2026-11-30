@@ -1333,6 +1333,87 @@ public class ArtifactoryTests
         Assert.AreEqual(0, context.UpstreamRequests.Running.Count, "and the one given up is over");
     }
 
+    private const string EverythingInGeneric = "items.find({\"repo\":\"generic-local\",\"type\":\"any\"}).include(\"repo\",\"path\",\"name\",\"type\")";
+    private const string EverythingInLibs = "items.find({\"repo\":\"libs-release-local\",\"type\":\"any\"}).include(\"repo\",\"path\",\"name\",\"type\")";
+    private static readonly TimeSpan Soon = TimeSpan.FromSeconds(30);
+
+    /// <summary>A source that sends the server one query at a time, its requests pausing as long as <paramref name="pause"/> before they are sent again.</summary>
+    private static async Task<ArtifactorySource> OneQueryAtATimeAsync(FakeArtifactory fake, TimeSpan pause)
+    {
+        var settings = ArtifactorySeed.Settings(fake);
+        settings.RepositoriesAtATime = 1;
+        settings.RequestsPerRepository = 1;
+        return await StartAsync(fake, settings, standIn: fake.StandIn(pause: pause));
+    }
+
+    /// <summary>The connection of the next <paramref name="times"/> askings of <paramref name="query"/> drops; the task ends at the first.</summary>
+    private static Task Drops(FakeArtifactory fake, string query, int times)
+    {
+        var dropped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fake.Fault = request =>
+        {
+            if (request.Method == "POST" && Encoding.UTF8.GetString(request.Body) == query && Interlocked.Decrement(ref times) >= 0)
+            {
+                dropped.TrySetResult();
+                throw new HttpRequestException("the connection was closed");
+            }
+
+            return null;
+        };
+        return dropped.Task;
+    }
+
+    [TestMethod]
+    public async Task AQueryThatPausesBeforeItIsAskedAgainGivesItsPlaceAmongTheQueriesBack()
+    {
+        // One query at a time. The first one's connection drops, and it pauses before it is asked again: here for good,
+        // until the test gives it up. The request core gave its own place back for that pause, but the query's place
+        // among the queries was held through it, so a second query the server would have answered at once waited the
+        // pause out behind it: 1,015 ms measured behind a pause of a second (the review of 21-Nov-2026, N20's rest).
+        var fake = ArtifactorySeed.Lab();
+        await using var source = await OneQueryAtATimeAsync(fake, Timeout.InfiniteTimeSpan);
+        var dropped = Drops(fake, EverythingInGeneric, int.MaxValue);
+        using var over = new CancellationTokenSource();
+        var paused = source.Api.AqlAsync(EverythingInGeneric, int.MaxValue, "everything in generic-local", over.Token);
+        await dropped.WaitAsync(Soon);
+
+        var other = await source.Api.AqlAsync(EverythingInLibs, int.MaxValue, "everything in libs-release-local", CancellationToken.None).WaitAsync(Soon);
+        Assert.IsTrue(other.Items.Count >= 4, "answered while the first waits to be asked again");
+        Assert.IsFalse(paused.IsCompleted);
+
+        // given up in its pause, it has no place to give back: the queries after it go, and one at a time as before
+        over.Cancel();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => paused);
+        fake.Fault = null;
+        fake.QueryTakes = TimeSpan.FromMilliseconds(50);
+        fake.MostQueriesAtOnce = 0;
+        var three = await Task.WhenAll(Enumerable.Range(0, 3).Select(_ => source.Api.AqlAsync(EverythingInLibs, int.MaxValue, "everything in libs-release-local", CancellationToken.None))).WaitAsync(Soon);
+        Assert.IsTrue(three.All(answer => answer.Items.Count == other.Items.Count));
+        Assert.AreEqual(1, fake.MostQueriesAtOnce, "no more at the server at once than the source sends");
+    }
+
+    [TestMethod]
+    public async Task AQueryAskedAgainAfterItsPauseTakesItsPlaceAmongTheQueriesAgain()
+    {
+        // The other half: its pause over, the query waits for a place like any other. The second query, sent while the
+        // first paused, is with the server for longer than that pause, and the first is not asked again beside it.
+        var fake = ArtifactorySeed.Lab();
+        await using var source = await OneQueryAtATimeAsync(fake, TimeSpan.FromMilliseconds(20));
+        var whole = await source.Api.AqlAsync(EverythingInGeneric, int.MaxValue, "everything in generic-local", CancellationToken.None);
+        fake.QueryTakes = TimeSpan.FromMilliseconds(300);
+        fake.MostQueriesAtOnce = 0;
+        var asked = fake.Queries.Count;
+        var dropped = Drops(fake, EverythingInGeneric, 1);
+        var first = source.Api.AqlAsync(EverythingInGeneric, int.MaxValue, "everything in generic-local", CancellationToken.None);
+        await dropped.WaitAsync(Soon);
+        var second = source.Api.AqlAsync(EverythingInLibs, int.MaxValue, "everything in libs-release-local", CancellationToken.None);
+
+        Assert.AreEqual(whole.Items.Count, (await first.WaitAsync(Soon)).Items.Count, "asked again, and answered whole");
+        Assert.IsTrue((await second.WaitAsync(Soon)).Items.Count >= 4);
+        Assert.AreEqual(asked + 2, fake.Queries.Count, "each reached the server's queries once: the dropped one never did");
+        Assert.AreEqual(1, fake.MostQueriesAtOnce, "one query at a time, through the pause and after it");
+    }
+
     [TestMethod]
     public async Task AFolderWhoseListingFailedStaysSoUntilTheNextWalk()
     {

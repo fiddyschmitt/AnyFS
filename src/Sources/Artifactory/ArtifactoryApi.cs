@@ -21,9 +21,6 @@ namespace AnyFS.Sources.Artifactory;
 /// </summary>
 internal sealed class ArtifactoryApi : RequestCore
 {
-    /// <summary>Given with a query: one refused as one too many (429 with no time to wait) is its caller's to send again (<see cref="OneTooManyException"/>).</summary>
-    private static readonly object Query = new();
-
     private readonly ArtifactorySession _session;
     private readonly PriorityGate _queryGate;
     private long _queriesCutAt;
@@ -55,11 +52,49 @@ internal sealed class ArtifactoryApi : RequestCore
     // the sign-in is the server's own: not made again for an answer from where a request was sent on to
     protected override bool MayRenew(Sent sent) => sent.SentOn is null;
 
+    protected override TimeSpan Pause(int attempt, bool answered) => _session.Pause ?? base.Pause(attempt, answered);
+
     protected override void OnHold(TimeSpan hold, HttpResponseMessage response, string? kind, string what)
         => Logger.LogInformation("artifactory: {Host} asks AnyFS to wait {Seconds:N0} s ({Status}); the request it answered so: {What}", Host, hold.TotalSeconds, (int)response.StatusCode, what);
 
+    // a query refused as one too many (429 with no time to wait) is its caller's to send again (OneTooManyException)
     protected override Exception? Refusal(HttpResponseMessage response, Sent sent)
-        => sent.Hint == Query && response.StatusCode == HttpStatusCode.TooManyRequests && response.Headers.RetryAfter is null ? new OneTooManyException() : null;
+        => sent.Hint is QueryTurn && response.StatusCode == HttpStatusCode.TooManyRequests && response.Headers.RetryAfter is null ? new OneTooManyException() : null;
+
+    // A query's place among the queries is taken as each try of it is sent, and given back by the core when the try ends
+    // with no answer to read. It was taken round the whole request, pauses and all: with the server sent one query at a
+    // time, the next waited a second behind a query that was only waiting to be asked again (the review of 21-Nov-2026)
+    protected override Task TakePlaceAsync(object? hint, CancellationToken ct) => hint is QueryTurn turn ? turn.TakeAsync(ct) : Task.CompletedTask;
+
+    protected override void GivePlaceBack(object? hint) => (hint as QueryTurn)?.GiveBack();
+
+    /// <summary>
+    /// One asking of a query, given to the core with its request: its place among the queries the server is sent at
+    /// once, which it has from when a try of it is sent until that try comes to nothing or its answer has been read.
+    /// </summary>
+    private sealed class QueryTurn(PriorityGate gate)
+    {
+        private int _held;
+
+        /// <summary>When the try that has, or last had, the place was sent.</summary>
+        public long SentAt { get; private set; }
+
+        public async Task TakeAsync(CancellationToken ct)
+        {
+            await gate.WaitAsync(urgent: !Walks.Current, ct).ConfigureAwait(false);
+            SentAt = System.Diagnostics.Stopwatch.GetTimestamp();
+            Volatile.Write(ref _held, 1);
+        }
+
+        /// <summary>Gives the place back, where it is held: by the core for a try that got no answer to read, by the query once it has read one, or failed.</summary>
+        public void GiveBack()
+        {
+            if (Interlocked.Exchange(ref _held, 0) == 1)
+            {
+                gate.Release();
+            }
+        }
+    }
 
     protected override VfsException NotData(HttpResponseMessage response, string what)
         => new(VfsError.IoError, $"Artifactory ({Host}) answered {what} with {ContentType(response)}, not data.");
@@ -87,12 +122,11 @@ internal sealed class ArtifactoryApi : RequestCore
     {
         for (int refusals = 0, breaks = 0; ;)
         {
-            await _queryGate.WaitAsync(urgent: !Walks.Current, ct).ConfigureAwait(false);
-            var sentAt = System.Diagnostics.Stopwatch.GetTimestamp();
+            var turn = new QueryTurn(_queryGate);
             TimeSpan? brokeOff = null;
             try
             {
-                return await AqlNowAsync(query, most, what, streamed, ct).ConfigureAwait(false);
+                return await AqlNowAsync(query, most, what, streamed, turn, ct).ConfigureAwait(false);
             }
             catch (OneTooManyException)
             {
@@ -114,14 +148,15 @@ internal sealed class ArtifactoryApi : RequestCore
             }
             finally
             {
-                _queryGate.Release();
+                // the place the answer came with, once it has been read or its reading has failed
+                turn.GiveBack();
             }
 
             if (brokeOff is { } pause)
             {
                 await Task.Delay(pause, ct).ConfigureAwait(false);
             }
-            else if (!SendFewer(sentAt))
+            else if (!SendFewer(turn.SentAt))
             {
                 // one at a time already: the server is busy with others' queries, and made this one wait before it refused it
                 if (++refusals >= ThrottledAttempts)
@@ -161,7 +196,7 @@ internal sealed class ArtifactoryApi : RequestCore
     /// <summary>A query refused as one too many.</summary>
     private sealed class OneTooManyException : Exception;
 
-    private async Task<AqlAnswer> AqlNowAsync(string query, int most, string what, bool streamed, CancellationToken ct)
+    private async Task<AqlAnswer> AqlNowAsync(string query, int most, string what, bool streamed, QueryTurn turn, CancellationToken ct)
     {
         using var response = await SendAsync(() =>
         {
@@ -172,7 +207,7 @@ internal sealed class ArtifactoryApi : RequestCore
             }
 
             return request;
-        }, what, ct, HttpCompletionOption.ResponseHeadersRead, Query).ConfigureAwait(false);
+        }, what, ct, HttpCompletionOption.ResponseHeadersRead, turn).ConfigureAwait(false);
         await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
         var reader = new AqlReader();
         var items = new List<ArtItem>();

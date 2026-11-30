@@ -14,10 +14,11 @@ namespace AnyFS.Sources.Artifactory;
 /// what stands in for the person at the browser (given the platform's sign-in page for the session, whether a window may be
 /// shown, and what ends when AnyFS closes the window: signs in there and gives the code, or does not, or closes the
 /// window by finishing), and how long the platform holds a session for them (null for the real platform's five minutes);
-/// whether a sign-in kept from before is used; and how long an answer may send nothing part way before its read fails
-/// (null for the session's own five minutes).
+/// whether a sign-in kept from before is used; how long an answer may send nothing part way before its read fails
+/// (null for the session's own five minutes); and how long a request pauses before it is sent again (null for the
+/// seconds every client pauses).
 /// </summary>
-internal sealed record ArtifactoryStandIn(Func<HttpMessageHandler> Handler, Func<bool, Uri, CancellationToken, Task>? Browser = null, bool UseKept = true, TimeSpan? SessionHeld = null, TimeSpan? Quiet = null);
+internal sealed record ArtifactoryStandIn(Func<HttpMessageHandler> Handler, Func<bool, Uri, CancellationToken, Task>? Browser = null, bool UseKept = true, TimeSpan? SessionHeld = null, TimeSpan? Quiet = null, TimeSpan? Pause = null);
 
 /// <summary>
 /// A token JFrog's client sign-in gave: its access token, which the whole platform takes, the refresh token that renews it
@@ -142,6 +143,9 @@ internal sealed class ArtifactorySession : IDisposable, IRequestSession
 
     /// <summary>For every request: no redirects followed.</summary>
     public HttpClient Http { get; }
+
+    /// <summary>How long a request pauses before it is sent again, where a test says; null for the seconds every client pauses.</summary>
+    public TimeSpan? Pause => _standIn?.Pause;
 
     /// <summary>How the source signed in, for messages ("with an access token", "with Microsoft Edge").</summary>
     public string How { get; private set; } = "";

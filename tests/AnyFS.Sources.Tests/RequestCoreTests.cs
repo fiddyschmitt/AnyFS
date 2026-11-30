@@ -54,6 +54,66 @@ public class RequestCoreTests
     }
 
     [TestMethod]
+    public async Task AClientsOwnPlaceIsGivenBackByEveryTryThatEndsWithNoAnswerForTheCaller()
+    {
+        // A client with a place of its own for some requests (a service that runs so many of a kind at once) held it
+        // round the whole call, and so through every pause in here. It is taken with each try and given back when the
+        // try comes to no answer for the caller; with the answer, it is the caller's to give back.
+        var drops = 2;
+        var server = new Server((request, _) => request.RequestUri!.AbsolutePath switch
+        {
+            "/dropped-twice" when drops-- > 0 => throw new HttpRequestException("the connection was closed"),
+            "/failed" => Task.FromResult(Status(HttpStatusCode.BadGateway)),
+            "/gone" => Task.FromResult(Status(HttpStatusCode.NotFound)),
+            _ => Task.FromResult(Ok()),
+        });
+        using var client = new Client(server) { Hint = "mine" };
+
+        using (var answer = await client.GetAsync("/dropped-twice", CancellationToken.None))
+        {
+            Assert.AreEqual(HttpStatusCode.OK, answer.StatusCode);
+            Assert.AreEqual((3, 2), (client.PlacesTaken, client.PlacesGivenBack), "taken for each try, given back by the two that got no answer, and kept with the answer");
+            CollectionAssert.AreEqual(new[] { 0, 0 }, client.PlacesHeldInPauses, "held through neither pause");
+        }
+
+        // a failure of the server's own every time: back before each pause, and before the error
+        await Assert.ThrowsAsync<VfsException>(() => client.GetAsync("/failed", CancellationToken.None));
+        Assert.AreEqual((6, 5), (client.PlacesTaken, client.PlacesGivenBack));
+        CollectionAssert.AreEqual(new[] { 0, 0, 0, 0 }, client.PlacesHeldInPauses);
+
+        // an answer that is the request's failure
+        await Assert.ThrowsAsync<VfsException>(() => client.GetAsync("/gone", CancellationToken.None));
+        Assert.AreEqual((7, 6), (client.PlacesTaken, client.PlacesGivenBack));
+        Assert.IsTrue(client.PlacesAskedWith.All(hint => ReferenceEquals(hint, client.Hint)), "asked for with what the client gave with the request");
+    }
+
+    [TestMethod]
+    public async Task AClientsOwnPlaceIsGivenBackByARequestGivenUpBeforeItIsSent()
+    {
+        // one place of the core's, taken; a second request has the client's own and waits for the core's, and is given up
+        var let = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var server = new Server(async (_, _) =>
+        {
+            await let.Task;
+            return Ok();
+        });
+        using var client = new Client(server, slots: 1) { Hint = "mine" };
+        var first = client.GetAsync("/first", CancellationToken.None);
+        await server.Asked("/first", 1).WaitAsync(Soon);
+        using var over = new CancellationTokenSource();
+        var second = client.GetAsync("/second", over.Token);
+        Assert.AreEqual((2, 0), (client.PlacesTaken, client.PlacesGivenBack), "the client's own place is taken before the core's is waited for");
+
+        over.Cancel();
+        await Assert.ThrowsAsync<TaskCanceledException>(() => second);
+        Assert.AreEqual((2, 1), (client.PlacesTaken, client.PlacesGivenBack));
+        let.SetResult();
+        (await first.WaitAsync(Soon)).Dispose();
+        Assert.AreEqual((2, 1), (client.PlacesTaken, client.PlacesGivenBack), "the first's went with its answer");
+        Assert.AreEqual(0, server.Count("/second"));
+    }
+
+    [TestMethod]
     public async Task ARequestThatGetsNoAnswerIsSentThreeTimesAndThenSaysSo()
     {
         var server = new Server((_, _) => throw new HttpRequestException("the connection was closed"));
@@ -429,10 +489,47 @@ public class RequestCoreTests
 
         protected override bool FollowsRedirects => Follows;
 
-        protected override TimeSpan Pause(int attempt, bool answered) => Paused;
+        /// <summary>What goes with each request, for the hooks that are handed it.</summary>
+        public object? Hint { get; init; }
 
-        public Task<HttpResponseMessage> GetAsync(string path, CancellationToken ct)
-            => SendAsync(() => new HttpRequestMessage(HttpMethod.Get, new Uri(Server, path)), path, ct);
+        /// <summary>How often a place of the client's own was taken for a try, and how often one was given back.</summary>
+        public int PlacesTaken { get; private set; }
+
+        public int PlacesGivenBack { get; private set; }
+
+        /// <summary>How many of the client's own places were held as each pause began.</summary>
+        public List<int> PlacesHeldInPauses { get; } = [];
+
+        public List<object?> PlacesAskedWith { get; } = [];
+
+        protected override TimeSpan Pause(int attempt, bool answered)
+        {
+            PlacesHeldInPauses.Add(PlacesTaken - PlacesGivenBack - _placesWithAnswers);
+            return Paused;
+        }
+
+        protected override Task TakePlaceAsync(object? hint, CancellationToken ct)
+        {
+            PlacesTaken++;
+            PlacesAskedWith.Add(hint);
+            return Task.CompletedTask;
+        }
+
+        protected override void GivePlaceBack(object? hint)
+        {
+            PlacesGivenBack++;
+            PlacesAskedWith.Add(hint);
+        }
+
+        // the places that went to a caller with its answer, and are the caller's to give back
+        private int _placesWithAnswers;
+
+        public async Task<HttpResponseMessage> GetAsync(string path, CancellationToken ct)
+        {
+            var answer = await SendAsync(() => new HttpRequestMessage(HttpMethod.Get, new Uri(Server, path)), path, ct, hint: Hint).ConfigureAwait(false);
+            _placesWithAnswers++;
+            return answer;
+        }
 
         protected override void OnHold(TimeSpan hold, HttpResponseMessage response, string? kind, string what) => Holds++;
 

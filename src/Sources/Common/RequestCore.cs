@@ -163,6 +163,23 @@ public abstract class RequestCore : IDisposable
     /// <summary>An answer that is to end the request with an exception of the client's own before it is tried again (a refusal its caller sends again itself); null for none.</summary>
     protected virtual Exception? Refusal(HttpResponseMessage response, Sent sent) => null;
 
+    /// <summary>
+    /// A place of the client's own that a request holds besides the core's: for a service that runs only so many
+    /// requests of one kind at once, whatever else it takes (Artifactory's queries). Asked for as each try is about to
+    /// be sent, past the waits for the server's pace and before the core's own place, and given back
+    /// (<see cref="GivePlaceBack"/>) when the try ends with no answer for the caller, so before a pause, a sign-in made
+    /// again, a request sent on, or the failure. It stays taken where the answer is handed to the caller, whose it is to
+    /// give back once the answer has been read. A client that held such a place round the whole call held it through
+    /// every pause in here, and its next request of that kind waited them out. Nothing by default.
+    /// </summary>
+    /// <param name="hint">What the client gave <see cref="SendAsync"/> with the request.</param>
+    protected virtual Task TakePlaceAsync(object? hint, CancellationToken ct) => Task.CompletedTask;
+
+    /// <summary>Gives back what <see cref="TakePlaceAsync"/> took for a try that ended with no answer for the caller.</summary>
+    protected virtual void GivePlaceBack(object? hint)
+    {
+    }
+
     /// <summary>The account as a message names it.</summary>
     protected abstract string Who { get; }
 
@@ -270,6 +287,9 @@ public abstract class RequestCore : IDisposable
             string? kind;
             RequestPace pace;
             Uri? address;
+            Sent sent = default;
+            var lapsed = false;
+            var handOver = false;   // the answer is one to hand to the caller, and the client's own place goes with it
             using (var request = make())
             {
                 own = request.Method;
@@ -292,35 +312,51 @@ public abstract class RequestCore : IDisposable
                 kind = KindOf(request);
                 pace = PaceOf(request);
                 using var turn = await pace.TakeAsync(kind, ct).ConfigureAwait(false);
-                await _gate.WaitAsync(urgent: !Walks.Current, ct).ConfigureAwait(false);
+                await TakePlaceAsync(hint, ct).ConfigureAwait(false);
                 try
                 {
-                    // the sign-in this request goes with: read as it is signed and not before the waits, where another
-                    // request's renewal may come between and this one's refusal would then ask for none
-                    generation = _session.Generation;
-                    await _session.AuthorizeAsync(request, ct).ConfigureAwait(false);
+                    await _gate.WaitAsync(urgent: !Walks.Current, ct).ConfigureAwait(false);
+                    try
+                    {
+                        // the sign-in this request goes with: read as it is signed and not before the waits, where another
+                        // request's renewal may come between and this one's refusal would then ask for none
+                        generation = _session.Generation;
+                        await _session.AuthorizeAsync(request, ct).ConfigureAwait(false);
 
-                    // a HEAD sent on as a GET: its headers are all that is wanted of the answer
-                    var read = own == HttpMethod.Head && request.Method != own ? HttpCompletionOption.ResponseHeadersRead : completion;
-                    response = await _session.Http.SendAsync(request, read, ct).ConfigureAwait(false);
-                }
-                catch (Exception ex) when (ex is HttpRequestException or IOException || ex is TaskCanceledException && !ct.IsCancellationRequested)
-                {
-                    dropped = ex;
+                        // a HEAD sent on as a GET: its headers are all that is wanted of the answer
+                        var read = own == HttpMethod.Head && request.Method != own ? HttpCompletionOption.ResponseHeadersRead : completion;
+                        response = await _session.Http.SendAsync(request, read, ct).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is HttpRequestException or IOException || ex is TaskCanceledException && !ct.IsCancellationRequested)
+                    {
+                        dropped = ex;
+                    }
+                    finally
+                    {
+                        _gate.Release();
+                    }
+
+                    if (response is not null)
+                    {
+                        if (HoldsOnEveryAnswer)
+                        {
+                            NoteHold(pace, response, kind, what);
+                        }
+
+                        turn.Answered();
+                        sent = new Sent(address, sentOn, hint);
+                        lapsed = IsLapsed(response, sent);
+                        handOver = IsAnswer(response, sent) && !lapsed;
+                    }
                 }
                 finally
                 {
-                    _gate.Release();
-                }
-
-                if (response is not null)
-                {
-                    if (HoldsOnEveryAnswer)
+                    // The client's own place goes on with an answer for the caller alone. Every other try gives it back
+                    // here, before what comes of it: a pause, a sign-in made again, a request sent on, the failure
+                    if (!handOver)
                     {
-                        NoteHold(pace, response, kind, what);
+                        GivePlaceBack(hint);
                     }
-
-                    turn.Answered();
                 }
             }
 
@@ -338,9 +374,7 @@ public abstract class RequestCore : IDisposable
                 continue;
             }
 
-            var sent = new Sent(address, sentOn, hint);
-            var lapsed = IsLapsed(response, sent);
-            if (IsAnswer(response, sent) && !lapsed)
+            if (handOver)
             {
                 // an answer taken whole is what a fetch keeps something of: its size is that fetch's to weigh by. One
                 // whose body its caller reads as a stream is a file's, and is not kept

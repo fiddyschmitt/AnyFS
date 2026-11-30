@@ -431,7 +431,7 @@ internal sealed class FakeArtifactory(string origin = "https://artifactory.fake.
 
     /// <summary>A stand-in for the source: its requests come here, and <paramref name="browser"/> stands in for the person at the browser (<see cref="Person"/>).</summary>
     /// <summary>The stand-in a source of this server is made with; AnyFS takes a client sign-in's session to be held as long as this platform holds one (<see cref="ClientSessionsLast"/>).</summary>
-    public ArtifactoryStandIn StandIn(Func<bool, Uri, CancellationToken, Task>? browser = null, bool useKept = true, TimeSpan? quiet = null) => new(Handler, browser, useKept, ClientSessionsLast, quiet);
+    public ArtifactoryStandIn StandIn(Func<bool, Uri, CancellationToken, Task>? browser = null, bool useKept = true, TimeSpan? quiet = null, TimeSpan? pause = null) => new(Handler, browser, useKept, ClientSessionsLast, quiet, pause);
 
     // --- answering -------------------------------------------------------------------------------------------------------
 
