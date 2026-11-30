@@ -2,6 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Net;
 using System.Runtime.ExceptionServices;
 using AnyFS.Sdk;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace AnyFS.Sources.SharePoint;
@@ -1081,6 +1082,60 @@ public sealed class SharePointSiteSource : SharePointSource
         }
     }
 
+    /// <summary>The name the web session's cookies are kept under among the source's secrets, between starts.</summary>
+    internal const string WebSessionSecret = "sharepoint-web-session";
+
+    // who signs in, as a kept sign-in is told apart by it: the browser profile's account, which the settings do not name
+    private const string WebSessionWho = "web session";
+
+    // keeps the web session's cookies as they are now, where the source has one
+    private Action? _keepWebSession;
+
+    public override async ValueTask DisposeAsync()
+    {
+        _keepWebSession?.Invoke();
+        await base.DisposeAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>The cookies a kept web session holds, those since expired left out; none where the text is no such list.</summary>
+    private static List<SessionCookie> SessionCookies(string text, string host)
+    {
+        var jar = CookieJar.New();
+        return CookieJar.Import(jar, text, host) <= 0 ? [] : [.. jar.GetAllCookies().Select(c => new SessionCookie(c.Name, c.Value, c.Domain, c.Path, c.Secure, c.HttpOnly))];
+    }
+
+    /// <summary>
+    /// Whether SharePoint takes a kept session still: one request, of the site itself. Anything but its answer (a
+    /// refusal, a page to sign in on, no answer at all) says no, and the browser is asked as it always was.
+    /// </summary>
+    private async Task<bool> StillSignedInAsync(IReadOnlyList<SessionCookie> cookies, Uri site, CancellationToken ct)
+    {
+        var jar = CookieJar.New();
+        CookieJar.Add(jar, cookies);
+        HttpMessageHandler handler = _standIn?.Handler() is { } standIn
+            ? new CookieJarHandler(jar, UpstreamRequestsHandler.Around(standIn, Context.UpstreamWatcher))
+            : UpstreamRequestsHandler.Around(new SocketsHttpHandler { CookieContainer = jar, UseCookies = true, AllowAutoRedirect = false, AutomaticDecompression = System.Net.DecompressionMethods.All }, Context.UpstreamWatcher);
+        using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(30) };
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(site.AbsoluteUri.TrimEnd('/') + "/_api/web?$select=Id"));
+            request.Headers.Accept.ParseAdd("application/json;odata=nometadata");
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (response.StatusCode == System.Net.HttpStatusCode.OK)
+            {
+                return true;
+            }
+
+            Logger.LogInformation("sharepoint: {Host} no longer takes the web session kept from the last run ({Status}); signing in with the browser", site.Host, (int)response.StatusCode);
+            return false;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException || ex is OperationCanceledException && !ct.IsCancellationRequested)
+        {
+            Logger.LogInformation("sharepoint: the web session kept from the last run could not be tried on {Host} ({Error}); signing in with the browser", site.Host, ex.Message);
+            return false;
+        }
+    }
+
     private async Task<IDocumentStore> ConnectWebSessionAsync(CancellationToken ct)
     {
         SiteAddress.TryParse(_settings.FirstSite, out var site, out _);
@@ -1102,18 +1157,54 @@ public sealed class SharePointSiteSource : SharePointSource
         }
 
         Progress($"Signing in to {site.Host}");
-        IReadOnlyList<SessionCookie> cookies;
-        try
+
+        // The session kept at the last run first, tried by one request: while SharePoint still takes it the browser is
+        // not launched. Every start of the program launched it once for each host to read the same cookies again, some
+        // six seconds a host where the profile's sign-in held (the review of 21-Nov-2026, C2 and R9d).
+        var kept = new KeptSignIn(Context.Secrets, WebSessionSecret, "sharepoint", Logger);
+        var server = new Uri(siteUri.GetLeftPart(UriPartial.Authority));
+        IReadOnlyList<SessionCookie>? cookies = null;
+        foreach (var text in kept.Find(server, WebSessionWho))
         {
-            // with a window where a person asked for the start; the host's own retry signs in without one, or not at all
-            cookies = await signIn(Context.Attended, ct).ConfigureAwait(false);
-        }
-        catch (SignInRequiredException ex)
-        {
-            throw new SourceFailedException(ex.Message, permanent: ex.Permanent, ex);
+            if (SessionCookies(text, siteUri.Host) is { Count: > 0 } had && await StillSignedInAsync(had, siteUri, ct).ConfigureAwait(false))
+            {
+                Logger.LogInformation("sharepoint: {Host} still takes the web session kept from the last run; the browser is not launched for it", site.Host);
+                cookies = had;
+                break;
+            }
         }
 
-        var handler = new BrowserSessionHandler(cookies, siteUri, c => signIn(false, c), Logger, _standIn?.Handler(), watcher: Context.UpstreamWatcher, renewed: SignInRenewed);
+        if (cookies is null)
+        {
+            try
+            {
+                // with a window where a person asked for the start; the host's own retry signs in without one, or not at all
+                cookies = await signIn(Context.Attended, ct).ConfigureAwait(false);
+            }
+            catch (SignInRequiredException ex)
+            {
+                throw new SourceFailedException(ex.Message, permanent: ex.Permanent, ex);
+            }
+        }
+
+        BrowserSessionHandler? carried = null;
+        void Keep()
+        {
+            if (carried is not null)
+            {
+                kept.Keep(server, WebSessionWho, CookieJar.Export(carried.Cookies));
+            }
+        }
+
+        var handler = carried = new BrowserSessionHandler(cookies, siteUri, c => signIn(false, c), Logger, _standIn?.Handler(), watcher: Context.UpstreamWatcher, renewed: () =>
+        {
+            SignInRenewed();
+            Keep();
+        });
+
+        // kept now, at each renewal, and as the source stops: SharePoint hands out a new session cookie as it goes
+        Keep();
+        _keepWebSession = Keep;
         var rest = new SharePointRestClient(siteUri, credentials: null, trustAnyCertificate: false, Logger, MarkDegraded, MarkHealthy, handler);
         if (_settings.IsMultiSite)
         {

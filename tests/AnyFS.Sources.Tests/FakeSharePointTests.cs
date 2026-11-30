@@ -237,6 +237,55 @@ public class FakeSharePointTests
     }
 
     /// <summary>
+    /// The web session is kept between starts: the next start tries it with one request and launches no browser while
+    /// SharePoint still takes it. Every start signed in through the browser again, once for each host (the review of
+    /// 21-Nov-2026, C2 and R9d). One SharePoint no longer takes is signed in again as before, and one renewed while the
+    /// source ran is the one kept.
+    /// </summary>
+    [TestMethod]
+    public async Task TheNextStartTakesTheWebSessionKeptAndAsksTheBrowserOnlyWhenItHasLapsed()
+    {
+        using var fake = FakeSharePoint.Sandbox();
+        using var context = new TestSourceContext("sharepoint");
+        var settings = TenantSettings(fake, SharePointSettings.WebSession);
+        await using (var first = await StartAsync(fake, settings, context))
+        {
+            Assert.AreEqual(1, fake.SessionSignIns);
+            await first.CreateDirectoryAsync("Documents/first-run", None);
+        }
+
+        await using (var second = await StartAsync(fake, settings, context))
+        {
+            Assert.AreEqual(1, fake.SessionSignIns, "the browser was asked again though SharePoint still takes the session kept");
+            await second.CreateDirectoryAsync("Documents/second-run", None);
+            Assert.IsNotNull(fake.TestSite.Library("Documents").Root.Folder("second-run"));
+        }
+
+        // lapsed between two runs: the browser, as before
+        fake.ExpireSessions();
+        await using (var third = await StartAsync(fake, settings, context))
+        {
+            Assert.AreEqual(2, fake.SessionSignIns, "a session SharePoint no longer takes is signed in again through the browser");
+            await third.CreateDirectoryAsync("Documents/third-run", None);
+        }
+
+        // renewed while the source runs: that one is kept, not the one the run began with
+        await using (var fourth = await StartAsync(fake, settings, context))
+        {
+            Assert.AreEqual(2, fake.SessionSignIns);
+            fake.ExpireSessions();
+            await fourth.CreateDirectoryAsync("Documents/fourth-run", None);
+            Assert.AreEqual(3, fake.SessionSignIns, "renewed once");
+        }
+
+        await using (var fifth = await StartAsync(fake, settings, context))
+        {
+            Assert.AreEqual(3, fake.SessionSignIns, "the session renewed in the last run was not the one kept");
+            await fifth.CreateDirectoryAsync("Documents/fifth-run", None);
+        }
+    }
+
+    /// <summary>
     /// SharePoint Online refuses a reader's write as it refuses a lapsed session (403), but sets the session cookie again on
     /// the answer: the refusal is the account's, said as such, and the session is not renewed for it (21-Oct-2026's storm).
     /// </summary>
