@@ -121,6 +121,7 @@ public sealed class JiraSource : SourceBase, ICountable
             Parallelism = walking,
             MaxInFlight = walking,
             ListTree = ListTreeAsync,
+            ChangesOf = ChangesOfAsync,
             StampOf = StampAsync,
             KeepFailures = true,
             Name = "jira",
@@ -615,6 +616,11 @@ public sealed class JiraSource : SourceBase, ICountable
         }).ConfigureAwait(false);
     }
 
+    /// <summary>How many listings held were read back to make a folder of issues again whole from them and what changed (for tests): none in a walk that is told the changes alone.</summary>
+    internal long ListingsReadBack => Interlocked.Read(ref _listingsReadBack);
+
+    private long _listingsReadBack;
+
     // by path; kept between runs with the listings (JiraTreeReads)
     private readonly ConcurrentDictionary<string, JiraTreeRead> _treeReads = new(StringComparer.Ordinal);
 
@@ -700,42 +706,14 @@ public sealed class JiraSource : SourceBase, ICountable
     /// </summary>
     private async Task<IReadOnlyDictionary<string, IReadOnlyList<VfsEntry>>?> ChangedTreeAsync(string path, JiraIssuesFolder folder, JiraTreeRead read, CancellationToken ct)
     {
-        var started = DateTimeOffset.UtcNow;
         var held = Kept.Cache.Under(path);
-        if (!held.TryGetValue(path, out var top))
+        Interlocked.Add(ref _listingsReadBack, held.Count);
+        if (!held.TryGetValue(path, out var top) || await ChangedIssuesAsync(path, folder, read, top, ct).ConfigureAwait(false) is not var (changed, started))
         {
             return null;
         }
 
         var issues = top.Where(e => e.IsDirectory && JiraScope.KeyOfFolder(e.Name) is not null).ToList();
-
-        // a length of time since the last read, so the two clocks need not agree; a couple of minutes more, as Jira's
-        // relative times count in whole minutes and an issue may have changed as the last read went by it
-        var minutes = (long)Math.Ceiling((started - read.At).TotalMinutes) + 2;
-        if (minutes > TimeSpan.FromDays(7).TotalMinutes)
-        {
-            return null;
-        }
-
-        var condition = folder.Condition(this);
-        var since = (condition.Length == 0 ? "" : condition + " AND ") + $"updated >= -{minutes}m";
-        var changed = new List<JiraIssue>();
-        await foreach (var (json, names) in SearchWholeAsync(since, ct).ConfigureAwait(false))
-        {
-            changed.Add(JiraIssue.Parse(json, names));
-        }
-
-        // an issue deleted or moved out leaves no update to find: the count tells
-        using (var count = await SearchPageAsync((condition.Length == 0 ? "" : condition + " ") + "ORDER BY id ASC", ["updated"], 0, null, validate: true, ct).ConfigureAwait(false))
-        {
-            var keys = issues.Select(e => JiraScope.KeyOfFolder(e.Name)!).Concat(changed.Select(i => i.Key)).Distinct(StringComparer.OrdinalIgnoreCase).Count();
-            if (count.RootElement.Long("total") != keys)
-            {
-                Logger.LogDebug("jira: {Folder} has {Total:N0} issues, not the {Held:N0} held and changed: reading it whole", path, count.RootElement.Long("total"), keys);
-                return null;
-            }
-        }
-
         var changedKeys = changed.Select(i => i.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var listings = new Dictionary<string, IReadOnlyList<VfsEntry>>(StringComparer.Ordinal);
         var entries = new List<VfsEntry>();
@@ -781,6 +759,114 @@ public sealed class JiraSource : SourceBase, ICountable
         _treeReads[path] = read with { At = started };
         Logger.LogDebug("jira: {Folder}: {Changed:N0} issues changed since the last walk, {Kept:N0} kept", path.Length == 0 ? "the scope" : path, changed.Count, entries.Count - changed.Count);
         return listings;
+    }
+
+    /// <summary>
+    /// For a walk that finds a folder of issues' stamp moved (<see cref="KeptListingsOptions.ChangesOf"/>): the listings
+    /// of the issues changed since its last read and the folder's own with their entries in it, and the folders of
+    /// issues that go by another name now. Every other issue's listings stand as they are held, unread: the whole
+    /// folder was read back from what was held, made again and handed to the walk to compare, listing by listing,
+    /// though one issue had changed (the review of 21-Nov-2026, P12; row 21 of the list of 28-Nov-2026). Null where
+    /// the changes cannot be trusted or a whole read is due, and the folder is read by <see cref="ListTreeAsync"/>.
+    /// </summary>
+    private async Task<TreeChanges?> ChangesOfAsync(string path, string stampHeld, CancellationToken ct)
+    {
+        if (await ResolveAsync(path, ct).ConfigureAwait(false) is not JiraIssuesFolder folder
+            || !_treeReads.TryGetValue(path, out var read) || DateTimeOffset.UtcNow - read.Whole >= ReadWholeEvery
+            || Kept.Cache.Held(path) is not { } top)
+        {
+            return null;
+        }
+
+        return await Guard(async () =>
+        {
+            if (await ChangedIssuesAsync(path, folder, read, top, ct).ConfigureAwait(false) is not var (changed, started))
+            {
+                return null;
+            }
+
+            var listings = new Dictionary<string, IReadOnlyList<VfsEntry>>(StringComparer.Ordinal);
+            var fresh = new Dictionary<string, VfsEntry>(StringComparer.OrdinalIgnoreCase);
+            foreach (var issue in changed)
+            {
+                fresh[issue.Key] = await ListIssueAsync(path, issue, listings, ct).ConfigureAwait(false);
+            }
+
+            // the folder's own listing: a changed issue's entry in the place of the one held for it, a new issue's after
+            var gone = new List<string>();
+            var entries = new List<VfsEntry>(top.Count + fresh.Count);
+            if (folder is JiraProjectFolder project)
+            {
+                entries.Add((await ProjectFileAsync(project.Project.Key, ct).ConfigureAwait(false)).Entry);
+            }
+
+            foreach (var entry in top)
+            {
+                if (!entry.IsDirectory || JiraScope.KeyOfFolder(entry.Name) is not { } key)
+                {
+                    continue;
+                }
+
+                if (!fresh.Remove(key, out var now))
+                {
+                    entries.Add(entry);
+                    continue;
+                }
+
+                entries.Add(now);
+                if (!string.Equals(now.Name, entry.Name, StringComparison.Ordinal))
+                {
+                    // its folder goes by another name now (its summary changed): the one held is no more
+                    gone.Add(VfsPath.Join(path, entry.Name));
+                }
+            }
+
+            entries.AddRange(fresh.Values);
+            listings[path] = entries;
+            _treeReads[path] = read with { At = started };
+            Logger.LogDebug("jira: {Folder}: {Changed:N0} issues changed since the last walk, the rest left as held", path.Length == 0 ? "the scope" : path, changed.Count);
+            return (TreeChanges?)new TreeChanges(listings, gone);
+        }).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The issues of a folder changed since its last read (<paramref name="read"/>), and when this look began; null
+    /// where that cannot be trusted (a last read too long ago, an issue count that does not add up to those held in
+    /// <paramref name="top"/>, the folder's own listing, and those changed). The window starts from the last read.
+    /// </summary>
+    private async Task<(List<JiraIssue> Changed, DateTimeOffset Started)?> ChangedIssuesAsync(string path, JiraIssuesFolder folder, JiraTreeRead read, IReadOnlyList<VfsEntry> top, CancellationToken ct)
+    {
+        var started = DateTimeOffset.UtcNow;
+        var issues = top.Where(e => e.IsDirectory && JiraScope.KeyOfFolder(e.Name) is not null).ToList();
+
+        // a length of time since the last read, so the two clocks need not agree; a couple of minutes more, as Jira's
+        // relative times count in whole minutes and an issue may have changed as the last read went by it
+        var minutes = (long)Math.Ceiling((started - read.At).TotalMinutes) + 2;
+        if (minutes > TimeSpan.FromDays(7).TotalMinutes)
+        {
+            return null;
+        }
+
+        var condition = folder.Condition(this);
+        var since = (condition.Length == 0 ? "" : condition + " AND ") + $"updated >= -{minutes}m";
+        var changed = new List<JiraIssue>();
+        await foreach (var (json, names) in SearchWholeAsync(since, ct).ConfigureAwait(false))
+        {
+            changed.Add(JiraIssue.Parse(json, names));
+        }
+
+        // an issue deleted or moved out leaves no update to find: the count tells
+        using (var count = await SearchPageAsync((condition.Length == 0 ? "" : condition + " ") + "ORDER BY id ASC", ["updated"], 0, null, validate: true, ct).ConfigureAwait(false))
+        {
+            var keys = issues.Select(e => JiraScope.KeyOfFolder(e.Name)!).Concat(changed.Select(i => i.Key)).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+            if (count.RootElement.Long("total") != keys)
+            {
+                Logger.LogDebug("jira: {Folder} has {Total:N0} issues, not the {Held:N0} held and changed: reading it whole", path, count.RootElement.Long("total"), keys);
+                return null;
+            }
+        }
+
+        return (changed, started);
     }
 
     // --- health and keeping --------------------------------------------------------------------------------------------

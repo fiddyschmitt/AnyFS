@@ -120,6 +120,7 @@ public sealed class ConfluenceSource : SourceBase, ICountable
             Parallelism = walking,
             MaxInFlight = walking,
             ListTree = ListTreeAsync,
+            ChangesOf = ChangesOfAsync,
             StampOf = StampAsync,
             KeepFailures = true,
             Name = "confluence",
@@ -801,11 +802,61 @@ public sealed class ConfluenceSource : SourceBase, ICountable
     }
 
     /// <summary>
-    /// A space from what is held of it and the pages changed since its last read: null where that cannot be trusted (a
-    /// page the last read did not have, a renamed or moved one, a count that does not add up, too many changes), and the
-    /// space is read whole.
+    /// A space from what is held of it and the pages changed since its last read: null where that cannot be trusted
+    /// (<see cref="ChangedPagesAsync"/>), and the space is read whole. For a walk that lists every folder whatever its
+    /// stamp: any other is told the changed pages alone (<see cref="ChangesOfAsync"/>).
     /// </summary>
     private async Task<IReadOnlyDictionary<string, IReadOnlyList<VfsEntry>>?> ChangedSpaceAsync(string path, ConfluenceSpaceFolder folder, SpaceRead read, CancellationToken ct)
+    {
+        if (await ChangedPagesAsync(path, folder, read, ct).ConfigureAwait(false) is not { } changed)
+        {
+            return null;
+        }
+
+        // the unchanged as held; the changed in their place, at the paths they had
+        var held = Kept.Cache.Under(path);
+        Interlocked.Add(ref _listingsReadBack, held.Count);
+        var listings = new Dictionary<string, IReadOnlyList<VfsEntry>>(held, StringComparer.Ordinal);
+        foreach (var (at, listing) in changed)
+        {
+            listings[at] = listing;
+        }
+
+        return listings;
+    }
+
+    /// <summary>How many listings held were read back to make a space again whole from them and what changed (for tests): none in a walk that is told the changes alone.</summary>
+    internal long ListingsReadBack => Interlocked.Read(ref _listingsReadBack);
+
+    private long _listingsReadBack;
+
+    /// <summary>
+    /// For a walk that finds a space's stamp moved (<see cref="KeptListingsOptions.ChangesOf"/>): the listings of the
+    /// pages whose content, comments or attachments changed since its last read, at the paths they had. Every other
+    /// listing of the space stands as it is held, unread: the whole space was read back from what was held and handed
+    /// to the walk to compare, listing by listing, for one page changed (the review of 21-Nov-2026, P12; row 21 of the
+    /// list of 28-Nov-2026). Null where the changes cannot be trusted or a whole read is due, and the space is read by
+    /// <see cref="ListTreeAsync"/>.
+    /// </summary>
+    private async Task<TreeChanges?> ChangesOfAsync(string path, string stampHeld, CancellationToken ct)
+    {
+        if (await ResolveAsync(path, ct).ConfigureAwait(false) is not ConfluenceSpaceFolder folder
+            || !_spaceReads.TryGetValue(path, out var read) || DateTimeOffset.UtcNow - read.Whole >= ReadWholeEvery)
+        {
+            return null;
+        }
+
+        return await Guard(async () => await ChangedPagesAsync(path, folder, read, ct).ConfigureAwait(false) is { } changed
+            ? new TreeChanges(changed, [])
+            : null).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The listings of a space's pages changed since its last read, by the paths they had: null where that cannot be
+    /// trusted (a page the last read did not have, a renamed or moved one, a count that does not add up, too many
+    /// changes), and the space is read whole.
+    /// </summary>
+    private async Task<Dictionary<string, IReadOnlyList<VfsEntry>>?> ChangedPagesAsync(string path, ConfluenceSpaceFolder folder, SpaceRead read, CancellationToken ct)
     {
         var started = DateTimeOffset.UtcNow;
         var minutes = (long)Math.Ceiling((started - read.At).TotalMinutes) + 2;
@@ -865,8 +916,8 @@ public sealed class ConfluenceSource : SourceBase, ICountable
             }
         }
 
-        // the unchanged as held; the changed listed again, at the paths they had
-        var listings = new Dictionary<string, IReadOnlyList<VfsEntry>>(Kept.Cache.Under(path), StringComparer.Ordinal);
+        // the changed listed again, at the paths they had
+        var listings = new Dictionary<string, IReadOnlyList<VfsEntry>>(StringComparer.Ordinal);
         foreach (var id in affected.Keys)
         {
             var place = _places[id];

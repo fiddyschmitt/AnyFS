@@ -1063,6 +1063,17 @@ public class JiraTests
         Assert.AreEqual(251, names.Count);
         StringAssert.StartsWith(await TextAsync(source, "BULK-7 Bulk issue seven, renamed/issue.md"), "# BULK-7 Bulk issue seven, renamed\n");
 
+        // what is held of the other 249 issues stands where it is: it was all read back, the project made again whole
+        // from it and the one change, and every listing of it compared with the one held (the review of 21-Nov-2026, P12)
+        Assert.AreEqual(0, source.ListingsReadBack, "the listings held were read back to make the project again");
+        Assert.IsNull(source.Listings.Held("BULK-7 Bulk issue 7"), "the folder under its old name is let go");
+        Assert.IsNotNull(source.Listings.Held("BULK-8 Bulk issue 8"));
+        var counted = new SourceCounters();
+        await source.WalkAsync(counted, full: false, CancellationToken.None);
+        var whole = new SourceCounters();
+        await source.WalkAsync(whole, full: true, CancellationToken.None);
+        Assert.AreEqual((whole.FilesKnown, whole.DirectoriesKnown), (counted.FilesKnown, counted.DirectoriesKnown), "counted as a walk of every folder counts it");
+
         // a deleted issue leaves nothing to find by its update: the count says so, and the project is read whole
         fake.Issues.Remove(fake.IssueAt("BULK-9"));
         await source.WalkAsync(new SourceCounters(), full: false, CancellationToken.None);

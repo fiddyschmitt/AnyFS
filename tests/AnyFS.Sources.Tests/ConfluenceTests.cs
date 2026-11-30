@@ -784,6 +784,15 @@ public class ConfluenceTests
         Assert.AreEqual(Encoding.UTF8.GetByteCount(md), (await source.Listings.GetAsync(onboarding, CancellationToken.None)).Single(e => e.Name == "Onboarding.md").Length, "the kept size is the new file's");
         StringAssert.Contains(await TextAsync(source, "AnyFS Lab Home/Architecture/Services/Services.md"), "edited");
 
+        // what is held of the space's other pages stands where it is: it was all read back and handed to the walk with
+        // the two changed, every listing of it to compare with the one held (the review of 21-Nov-2026, P12)
+        Assert.AreEqual(0, source.ListingsReadBack, "the listings held were read back to make the space again");
+        var counted = new SourceCounters();
+        await source.WalkAsync(counted, full: false, CancellationToken.None);
+        var whole = new SourceCounters();
+        await source.WalkAsync(whole, full: true, CancellationToken.None);
+        Assert.AreEqual((whole.FilesKnown, whole.DirectoriesKnown), (counted.FilesKnown, counted.DirectoriesKnown), "counted as a walk of every folder counts it");
+
         // a new page moves the tree: the space is read whole
         fake.AddPage(fake.Spaces[0], fake.Spaces[0].Home, "A page made since", "<p>New.</p>").Created = now;
         fake.PageTitled("A page made since").Changed = now;
