@@ -242,7 +242,7 @@ internal sealed class SoapEwsService : IEwsService, IDisposable
             return null;
         }
 
-        var content = Text(a, "Content") is { } base64 ? Convert.FromBase64String(base64) : null;
+        var content = Base64Texts.Of(a.Element(T + "Content"));
         var inner = a.Name == T + "ItemAttachment" ? a.Elements().FirstOrDefault(e => e.Name.Namespace == T && e.Name.LocalName is "Message" or "CalendarItem" or "Contact" or "Task" or "Item" or "MeetingRequest" or "MeetingResponse" or "MeetingCancellation" or "PostItem") : null;
         return new EwsAttachmentContent(Text(a, "Name") ?? "", Text(a, "ContentType"), content, inner is null ? null : ItemOf(inner));
     }
@@ -316,7 +316,7 @@ internal sealed class SoapEwsService : IEwsService, IDisposable
             HttpResponseMessage response;
             try
             {
-                response = await _http.SendAsync(request, HttpCompletionOption.ResponseContentRead, ct).ConfigureAwait(false);
+                response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             }
             catch (HttpRequestException ex) when (attempt < Attempts && ex.HttpRequestError is HttpRequestError.ConnectionError or HttpRequestError.ResponseEnded or HttpRequestError.Unknown)
             {
@@ -341,8 +341,27 @@ internal sealed class SoapEwsService : IEwsService, IDisposable
             using (response)
             {
                 // its bytes, and the XML made of them: read as a string first, an answer that carries an attachment was
-                // held twice its size more, as text, to be made into the same XML (the review of 21-Nov-2026, P9)
-                var answered = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+                // held twice its size more, as text, to be made into the same XML (the review of 21-Nov-2026, P9). Read
+                // here off the connection, once: the HTTP client read it whole first and this was a copy of that
+                byte[] answered;
+                try
+                {
+                    answered = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is IOException or HttpRequestException && !ct.IsCancellationRequested)
+                {
+                    // the answer broke off or went quiet part way: as a request that got none, which is what it was
+                    // while the HTTP client read the answer whole itself
+                    if (attempt < Attempts)
+                    {
+                        _logger.LogInformation("outlook: the answer to {Operation} from {Host} broke off ({Error}); trying again", operation, _url.Host, ex.Message);
+                        _pace.Hold(null);
+                        continue;
+                    }
+
+                    throw new HttpRequestException($"the answer to {operation} from {_url.Host} broke off: {ex.Message}", ex);
+                }
+
                 if (response.StatusCode == HttpStatusCode.Unauthorized)
                 {
                     throw new EwsException("401", RefusedSignIn(_url.Host, response));
@@ -359,11 +378,16 @@ internal sealed class SoapEwsService : IEwsService, IDisposable
                     throw new EwsException(((int)response.StatusCode).ToString(CultureInfo.InvariantCulture), $"{_url.Host} is busy ({(int)response.StatusCode}); try later", transient: true);
                 }
 
+                // The long base64 texts (an attachment's content, a message's MIME) are decoded from the answer's bytes
+                // and left out of what is made XML: as XML each was a string twice its size, held with the answer until
+                // it was decoded from that (the review of 21-Nov-2026, P9; row 20 of the list of 28-Nov-2026)
+                var taken = Base64Texts.Take(ref answered);
                 XDocument document;
                 try
                 {
                     using var bytes = new MemoryStream(answered, writable: false);
                     document = XDocument.Load(bytes);
+                    Base64Texts.PutBack(document, taken);
                 }
                 catch (System.Xml.XmlException)
                 {
@@ -494,7 +518,7 @@ internal sealed class SoapEwsService : IEwsService, IDisposable
             BccRecipients = Mailboxes(e, "BccRecipients"),
             Body = body?.Value,
             BodyIsHtml = string.Equals(Attr(body, "BodyType"), "HTML", StringComparison.OrdinalIgnoreCase),
-            Mime = Text(e, "MimeContent") is { } mime ? Convert.FromBase64String(mime) : null,
+            Mime = Base64Texts.Of(e.Element(T + "MimeContent")),
             Attachments = e.Element(T + "Attachments")?.Elements().Select(a => new EwsAttachmentInfo(
                 Attr(a.Element(T + "AttachmentId"), "Id") ?? "",
                 Text(a, "Name") ?? "",
