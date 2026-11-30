@@ -87,8 +87,9 @@ public class ArtifactoryLiveTests
         CollectionAssert.DoesNotContain(repositories, "anyfs-hidden-local", "kept from the tester");
         CollectionAssert.DoesNotContain(repositories, "anyfs-virtual", "virtual repositories are off as the settings come");
 
+        // (the seed's folders names and Names are told apart with a number: the test of names below)
         var top = await ListAsync(source, Generic);
-        CollectionAssert.IsSubsetOf(new[] { "big", "deep", "docs", "empty-folder", "names", "org", "README.md" }, top.Select(e => e.Name).ToList());
+        CollectionAssert.IsSubsetOf(new[] { "big", "deep", "docs", "empty-folder", "Names", "names (2)", "org", "README.md" }, top.Select(e => e.Name).ToList());
         Assert.AreEqual(0, (await ListAsync(source, Generic + "/empty-folder")).Count);
         var docs = await ListAsync(source, Generic + "/docs");
         CollectionAssert.AreEqual(new[] { "images", "empty.txt", "guide.md", "large.bin" }, docs.Select(e => e.Name).ToArray());
@@ -132,21 +133,24 @@ public class ArtifactoryLiveTests
         var (url, token) = Server();
         using var context = new TestSourceContext();
         await using var source = await StartAsync(new ArtifactorySettings { Address = url + "/" + Generic, AccessToken = token }, context);
-        var names = (await ListAsync(source, "names")).Select(e => e.Name).ToList();
-        foreach (var name in new[] { "with space.txt", "plus+sign.txt", "hash#tag.txt", "semi;colon.txt", "percent%done.txt", "amp&ersand=.txt", "ünïcödé ☃.txt", "日本語.txt", "it's.txt", "[brackets].txt", "{braces}.txt", "comma,name.txt", "~tilde.txt" })
-        {
-            CollectionAssert.Contains(names, name);
-            Assert.AreEqual("a name\n", Encoding.UTF8.GetString(await ReadAsync(source, "names/" + name)), name);
-        }
-
-        // Artifactory keeps Twin.txt and twin.txt apart, and the folders names and Names; AnyFS's paths take either case
-        CollectionAssert.Contains(names, "Twin.txt");
-        CollectionAssert.Contains(names, "twin (2).txt");
+        // Artifactory keeps the folders Names and names apart, and AnyFS's paths take either case: the one that sorts
+        // second shows with a number, and is the one the seed put the names in
         var top = (await ListAsync(source, "")).Select(e => e.Name).ToList();
         CollectionAssert.Contains(top, "Names");
         CollectionAssert.Contains(top, "names (2)");
         Assert.AreEqual("in-the-other-case.txt", (await ListAsync(source, "Names")).Single().Name);
-        Assert.IsTrue((await ListAsync(source, "names (2)")).Count > 10);
+        var names = (await ListAsync(source, "names (2)")).Select(e => e.Name).ToList();
+        Assert.IsTrue(names.Count > 10, $"{names.Count} names");
+        foreach (var name in new[] { "with space.txt", "plus+sign.txt", "hash#tag.txt", "semi;colon.txt", "percent%done.txt", "amp&ersand=.txt", "ünïcödé ☃.txt", "日本語.txt", "it's.txt", "[brackets].txt", "{braces}.txt", "comma,name.txt", "~tilde.txt" })
+        {
+            CollectionAssert.Contains(names, name);
+            Assert.AreEqual("a name\n", Encoding.UTF8.GetString(await ReadAsync(source, "names (2)/" + name)), name);
+        }
+
+        // and the files Twin.txt and twin.txt in it the same way
+        CollectionAssert.Contains(names, "Twin.txt");
+        CollectionAssert.Contains(names, "twin (2).txt");
+        Assert.AreEqual("a name\n", Encoding.UTF8.GetString(await ReadAsync(source, "names (2)/twin (2).txt")));
         Assert.AreEqual(names.Count, names.Distinct(StringComparer.OrdinalIgnoreCase).Count(), "no two alike in either case");
     }
 
@@ -242,7 +246,7 @@ public class ArtifactoryLiveTests
         Assert.IsTrue(UpstreamRequestRows.To(context, "/anyfs-remote-cache/README.md").Count == 1, "read from the cache");
 
         var together = (await ListAsync(source, "anyfs-virtual")).Select(e => e.Name).ToList();
-        CollectionAssert.IsSubsetOf(new[] { "docs", "org", "README.md", "names" }, together);
+        CollectionAssert.IsSubsetOf(new[] { "docs", "org", "README.md", "Names", "names (2)" }, together);
         Assert.AreEqual(together.Count, together.Distinct(StringComparer.Ordinal).Count(), "a folder the members share shows once");
         Assert.AreEqual(19, (await source.StatAsync("anyfs-virtual/docs/guide.md", CancellationToken.None))!.Length);
         Assert.AreEqual("# Guide\n\nStep one.\n", Encoding.UTF8.GetString(await ReadAsync(source, "anyfs-virtual/docs/guide.md")));
