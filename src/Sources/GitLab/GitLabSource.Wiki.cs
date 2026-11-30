@@ -5,12 +5,16 @@ namespace AnyFS.Sources.GitLab;
 
 public sealed partial class GitLabSource
 {
-    /// <summary>A wiki's pages with their content (one request), asked again once the refresh interval has passed.</summary>
-    internal Task<List<GlWikiPage>> WikiAsync(WikiOwner owner, CancellationToken ct)
+    /// <summary>
+    /// A wiki's pages with their content (one request), asked again once the refresh interval has passed; and with them,
+    /// for as long as they are held, what the wiki's folders show (<see cref="GlWiki"/>).
+    /// </summary>
+    internal Task<GlWiki> WikiAsync(WikiOwner owner, CancellationToken ct)
         => Cache.GetAsync($"wiki:{owner.Key}", Refresh, async c =>
         {
             using var doc = await Api.GetAsync($"{owner.Api}/wikis?with_content=1", c).ConfigureAwait(false);
-            return doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Array ? doc.RootElement.EnumerateArray().Select(GlWikiPage.Parse).ToList() : [];
+            List<GlWikiPage> pages = doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Array ? doc.RootElement.EnumerateArray().Select(GlWikiPage.Parse).ToList() : [];
+            return new GlWiki(pages, Session.Method != GitLabSignIn.AccessToken, WikiPagesLooked);
         }, ct);
 
     /// <summary>How many times a wiki page's text was made (<see cref="WikiFolder.Text"/>), for tests: a listing makes each of its folder's pages', an open the one page's.</summary>
@@ -20,12 +24,19 @@ public sealed partial class GitLabSource
 
     internal void WikiTextMade() => Interlocked.Increment(ref _wikiTextsMade);
 
+    /// <summary>How many pages of wikis were gone through to make their folders (<see cref="GlWiki"/>), for tests: each wiki's once for each read of it.</summary>
+    internal long WikiPagesLookedAt => Interlocked.Read(ref _wikiPagesLookedAt);
+
+    private long _wikiPagesLookedAt;
+
+    internal void WikiPagesLooked(int pages) => Interlocked.Add(ref _wikiPagesLookedAt, pages);
+
     /// <summary>Whether a project's wiki has pages: a wiki turned off, or kept from this account, has none.</summary>
     internal async Task<bool> HasWikiPagesAsync(WikiOwner owner, CancellationToken ct)
     {
         try
         {
-            return (await WikiAsync(owner, ct).ConfigureAwait(false)).Count > 0;
+            return (await WikiAsync(owner, ct).ConfigureAwait(false)).Pages.Count > 0;
         }
         catch (VfsException ex) when (ex.Error is VfsError.NotFound or VfsError.AccessDenied)
         {

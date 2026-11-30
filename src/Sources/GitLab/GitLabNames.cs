@@ -31,3 +31,52 @@ internal static class GitLabNames
     /// <summary>A title for a folder name: one line, its spaces collapsed, cut on a character boundary.</summary>
     public static string Title(string title) => SafeNames.Title(title, MaxTitle);
 }
+
+/// <summary>
+/// The names a folder shows, in the order it lists them, each found in either case as a listing's are: they differ in
+/// more than case (<see cref="GitLabNames.Unique"/>). Where they are many they are found through an index, made by the
+/// first to look: finding each of a folder's N names is then not N names gone through N times.
+/// </summary>
+internal sealed class NamesShown(IReadOnlyList<string> names)
+{
+    /// <summary>As many names as are gone through one by one, with no index made for them.</summary>
+    public const int FewEnoughToGoThrough = 8;
+
+    private Dictionary<string, int>? _places;
+
+    public int Count => names.Count;
+
+    public string this[int at] => names[at];
+
+    /// <summary>Where <paramref name="name"/> is among them, in either case, or -1.</summary>
+    public int Find(string name)
+    {
+        if (names.Count <= FewEnoughToGoThrough)
+        {
+            for (var i = 0; i < names.Count; i++)
+            {
+                if (names[i].Equals(name, StringComparison.OrdinalIgnoreCase))
+                {
+                    return i;
+                }
+            }
+
+            return -1;
+        }
+
+        // made by the first to look, and by two at once the same
+        var places = _places;
+        if (places is null)
+        {
+            places = new Dictionary<string, int>(names.Count, StringComparer.OrdinalIgnoreCase);
+            for (var i = 0; i < names.Count; i++)
+            {
+                places.TryAdd(names[i], i);
+            }
+
+            _places = places;
+        }
+
+        return places.TryGetValue(name, out var at) ? at : -1;
+    }
+}

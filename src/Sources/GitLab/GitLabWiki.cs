@@ -38,6 +38,134 @@ internal sealed record GlWikiUpload(string Hash, string FileName)
 }
 
 /// <summary>
+/// A wiki as it was last read: its pages and, made once by the first to ask, what each of its folders shows
+/// (<see cref="Level"/>) and the files its pages embed. What a folder shows was worked out from every page of the wiki
+/// at each listing of one, and at each folder on the way to a page that was opened: to open each of N pages once, N
+/// pages gone through N times, and three times that where they are three folders down (the open items of 28-Nov-2026,
+/// row 26: with no text made but the page's own, opening the 4,000 pages of a wiki in one folder still took 21 s, and
+/// 3.4 s where they are fifty a folder; 0.11 s and 0.15 s since). It lasts as long as the read it was made from: a
+/// wiki asked for again is gone through again.
+/// </summary>
+internal sealed class GlWiki
+{
+    private readonly bool _attachments;
+    private readonly Action<int>? _lookedAt;
+    private readonly Lazy<Dictionary<string, WikiLevel>> _levels;
+    private readonly Lazy<IReadOnlyList<GlWikiUpload>> _uploads;
+
+    /// <param name="pages">The pages, as GitLab sent them.</param>
+    /// <param name="attachments">Whether the files the pages embed show, in <c>attachments</c> at the top: with a browser session.</param>
+    /// <param name="lookedAt">Told how many pages are gone through to make the folders, when they are (the source counts them, for tests).</param>
+    public GlWiki(IReadOnlyList<GlWikiPage> pages, bool attachments, Action<int>? lookedAt = null)
+    {
+        Pages = pages;
+        _attachments = attachments;
+        _lookedAt = lookedAt;
+        _levels = new Lazy<Dictionary<string, WikiLevel>>(Levels);
+        _uploads = new Lazy<IReadOnlyList<GlWikiUpload>>(() => WikiFolder.Uploads(Pages));
+    }
+
+    public IReadOnlyList<GlWikiPage> Pages { get; }
+
+    /// <summary>Whether the embedded files show (<c>attachments</c>), and the pages' links point at them there.</summary>
+    public bool Attachments => _attachments;
+
+    /// <summary>The files the pages embed, each once.</summary>
+    public IReadOnlyList<GlWikiUpload> Uploads => _uploads.Value;
+
+    /// <summary>
+    /// What the folder at <paramref name="prefix"/> shows: the wiki's top for none, another by the slug of the pages
+    /// under it up to and with its last slash (<c>guides/install/</c>). Nothing where no page is under it.
+    /// </summary>
+    public WikiLevel Level(string prefix) => _levels.Value.GetValueOrDefault(prefix) ?? WikiLevel.Empty;
+
+    /// <summary>Every folder's level, from one pass over the pages: each page is its last segment's page, and puts a folder at each segment before it.</summary>
+    private Dictionary<string, WikiLevel> Levels()
+    {
+        _lookedAt?.Invoke(Pages.Count);
+        var found = new Dictionary<string, Dictionary<string, (GlWikiPage? Page, bool Folder)>>(StringComparer.Ordinal);
+        var byPrefix = found.GetAlternateLookup<ReadOnlySpan<char>>();
+        foreach (var page in Pages)
+        {
+            var slug = page.Slug.AsSpan();
+            for (var start = 0; start < slug.Length;)
+            {
+                if (!byPrefix.TryGetValue(slug[..start], out var level))
+                {
+                    byPrefix[slug[..start]] = level = new Dictionary<string, (GlWikiPage? Page, bool Folder)>(StringComparer.Ordinal);
+                }
+
+                var bySegment = level.GetAlternateLookup<ReadOnlySpan<char>>();
+                var slash = slug[start..].IndexOf('/');
+                var segment = slash < 0 ? slug[start..] : slug.Slice(start, slash);
+                bySegment.TryGetValue(segment, out var entry);
+                bySegment[segment] = slash < 0 ? (page, entry.Folder) : (entry.Page, true);
+                if (slash < 0)
+                {
+                    break;
+                }
+
+                start += slash + 1;
+            }
+        }
+
+        if (_attachments && Uploads.Count > 0)
+        {
+            found.TryAdd("", new Dictionary<string, (GlWikiPage? Page, bool Folder)>(StringComparer.Ordinal));
+        }
+
+        var levels = new Dictionary<string, WikiLevel>(found.Count, StringComparer.Ordinal);
+        foreach (var (prefix, bySegment) in found)
+        {
+            // a page and the folder of the pages under it share a segment: install.md beside install\
+            var children = new List<WikiChild>(bySegment.Count + 1);
+            var raw = new List<string>(bySegment.Count + 1);
+            foreach (var (segment, (page, folder)) in bySegment.OrderBy(s => s.Key, StringComparer.Ordinal))
+            {
+                if (page is not null)
+                {
+                    children.Add(new WikiChild(segment, page));
+                    raw.Add(Uri.UnescapeDataString(segment) + page.Extension);
+                }
+
+                if (folder)
+                {
+                    children.Add(new WikiChild(segment, null));
+                    raw.Add(Uri.UnescapeDataString(segment));
+                }
+            }
+
+            if (prefix.Length == 0 && _attachments && Uploads.Count > 0)
+            {
+                children.Add(new WikiChild(WikiFolder.Attachments, null, Attachments: true));
+                raw.Add(WikiFolder.Attachments);
+            }
+
+            levels[prefix] = new WikiLevel(children, GitLabNames.Unique(raw));
+        }
+
+        return levels;
+    }
+}
+
+/// <summary>
+/// What one folder of a wiki shows: its pages and the folders of the pages under them, in the order of their segments,
+/// a page before the folder that shares its segment; at the wiki's top, <c>attachments</c> last. Each has the name it
+/// shows by at the same place.
+/// </summary>
+internal sealed class WikiLevel(IReadOnlyList<WikiChild> children, IReadOnlyList<string> names)
+{
+    public static WikiLevel Empty { get; } = new([], []);
+
+    public IReadOnlyList<WikiChild> Children => children;
+
+    public NamesShown Names { get; } = new(names);
+}
+
+/// <summary>One thing a folder of a wiki shows: a page's file, or the folder of the pages under a segment where <paramref name="Page"/> is null, or <c>attachments</c>.</summary>
+internal readonly record struct WikiChild(string Segment, GlWikiPage? Page, bool Attachments = false);
+
+/// <summary>
 /// A wiki (spec 7.8): its pages as files of their own markup, by their slugs (a <c>/</c> makes a folder: <c>guides/install</c>
 /// is <c>guides\install.md</c>, beside <c>guides\install\</c> for the pages under it); and, at its top, <c>attachments</c>,
 /// the files its pages embed. GitLab serves those only to a browser session, not to a token (spike D): with an access
@@ -52,8 +180,15 @@ internal sealed partial class WikiFolder(WikiOwner owner, string prefix, string 
 
     public override async Task<IReadOnlyList<GlNode>> ListAsync(GitLabSource source, CancellationToken ct)
     {
-        var (names, make) = await ShownAsync(source, ct).ConfigureAwait(false);
-        return make.Select((m, i) => m(names[i])).ToList();
+        var wiki = await source.WikiAsync(owner, ct).ConfigureAwait(false);
+        var level = wiki.Level(prefix);
+        var children = new GlNode[level.Children.Count];
+        for (var i = 0; i < children.Length; i++)
+        {
+            children[i] = Node(source, wiki, level, i);
+        }
+
+        return children;
     }
 
     /// <summary>
@@ -65,64 +200,19 @@ internal sealed partial class WikiFolder(WikiOwner owner, string prefix, string 
     /// </summary>
     public override async Task<GlNode?> FindAsync(GitLabSource source, string path, string name, CancellationToken ct)
     {
-        var (names, make) = await ShownAsync(source, ct).ConfigureAwait(false);
-        for (var i = 0; i < names.Count; i++)
-        {
-            if (names[i].Equals(name, StringComparison.OrdinalIgnoreCase))
-            {
-                return make[i](names[i]);
-            }
-        }
-
-        return null;
+        var wiki = await source.WikiAsync(owner, ct).ConfigureAwait(false);
+        var level = wiki.Level(prefix);
+        return level.Names.Find(name) is >= 0 and var at ? Node(source, wiki, level, at) : null;
     }
 
-    /// <summary>What the folder shows: each name, and what makes the page's file or the folder of that name.</summary>
-    private async Task<(IReadOnlyList<string> Names, List<Func<string, GlNode>> Make)> ShownAsync(GitLabSource source, CancellationToken ct)
+    /// <summary>What the folder shows at one place of its level, made: a page's file with its text, the folder of the pages under a segment, or <c>attachments</c>.</summary>
+    private GlNode Node(GitLabSource source, GlWiki wiki, WikiLevel level, int at)
     {
-        var pages = await source.WikiAsync(owner, ct).ConfigureAwait(false);
-        var level = new SortedDictionary<string, (GlWikiPage? Page, bool Folder)>(StringComparer.Ordinal);
-        foreach (var page in pages)
-        {
-            if (!page.Slug.StartsWith(prefix, StringComparison.Ordinal) || page.Slug.Length == prefix.Length)
-            {
-                continue;
-            }
-
-            var rest = page.Slug[prefix.Length..];
-            var slash = rest.IndexOf('/');
-            var segment = slash < 0 ? rest : rest[..slash];
-            var entry = level.GetValueOrDefault(segment);
-            level[segment] = slash < 0 ? (page, entry.Folder) : (entry.Page, true);
-        }
-
-        // a page and the folder of the pages under it share a segment: install.md beside install\
-        var raw = new List<string>();
-        var make = new List<Func<string, GlNode>>();
-        var depth = prefix.Count(c => c == '/');
-        var cookies = source.Session.Method != GitLabSignIn.AccessToken;
-        foreach (var (segment, (page, folder)) in level)
-        {
-            if (page is not null)
-            {
-                raw.Add(Uri.UnescapeDataString(segment) + page.Extension);
-                make.Add(n => new TextFile(n, Text(source, owner, page, depth, cookies), owner.Modified));
-            }
-
-            if (folder)
-            {
-                raw.Add(Uri.UnescapeDataString(segment));
-                make.Add(n => new WikiFolder(owner, prefix + segment + "/", n));
-            }
-        }
-
-        if (prefix.Length == 0 && cookies && Uploads(pages).Count > 0)
-        {
-            raw.Add(Attachments);
-            make.Add(n => new WikiAttachmentsFolder(owner, Uploads(pages), n));
-        }
-
-        return (GitLabNames.Unique(raw), make);
+        var child = level.Children[at];
+        var shown = level.Names[at];
+        return child.Page is { } page ? new TextFile(shown, Text(source, owner, page, prefix.AsSpan().Count('/'), wiki.Attachments), owner.Modified)
+            : child.Attachments ? new WikiAttachmentsFolder(owner, wiki.Uploads, shown)
+            : new WikiFolder(owner, prefix + child.Segment + "/", shown);
     }
 
     /// <summary>The files the pages embed, each once.</summary>

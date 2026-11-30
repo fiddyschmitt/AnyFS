@@ -1883,6 +1883,39 @@ public class GitLabWikiTests
     }
 
     [TestMethod]
+    public async Task AWikisFoldersAreMadeOnceForEachReadOfIt()
+    {
+        // what a folder of a wiki shows was worked out from every page of the wiki, at each listing of one and at each
+        // folder on the way to a page that was opened: to open each of N pages once, N pages gone through N times, and
+        // three times that where they are three folders down (the open items of 28-Nov-2026, row 26)
+        var fake = GitLabSeed.Lab();
+        var docs = fake.ProjectAt("anyfs/docs");
+
+        // nothing read again for the time that has passed, however slowly this runs
+        await using var source = await StartAsync(fake, "/anyfs/docs", s => s.RefreshSeconds = 3600);
+        var files = await FilesAsync(source, "wiki");
+        Assert.AreEqual(docs.WikiPages.Count, files.Count);
+        Assert.AreEqual(docs.WikiPages.Count, source.WikiPagesLookedAt, "the wiki's pages gone through once, for every folder of it");
+        foreach (var (path, _) in files)
+        {
+            _ = await TextAsync(source, path);
+        }
+
+        _ = await NamesAsync(source, "wiki/guides/install");
+        Assert.AreEqual(docs.WikiPages.Count, source.WikiPagesLookedAt, "and not again for an open, or a listing");
+
+        // a wiki read again is gone through again: what an open finds is as fresh as the wiki the source holds, as before
+        var install = docs.WikiPages.FindIndex(p => p.Slug == "guides/install");
+        docs.WikiPages[install] = docs.WikiPages[install] with { Content = "Build it yourself.\n" };
+        docs.WikiPages.Add(new FakeGitLab.WikiPage("guides/install/mac", "mac", "markdown", "On a Mac.\n"));
+        StringAssert.Contains(await TextAsync(source, "wiki/guides/install.md"), "Download the build", "the wiki as it was read, until it is read again");
+        source.Cache.Forget($"wiki:p{docs.Id}");
+        StringAssert.Contains(await TextAsync(source, "wiki/guides/install.md"), "Build it yourself.");
+        StringAssert.Contains(await TextAsync(source, "wiki/guides/install/mac.md"), "On a Mac.");
+        Assert.AreEqual((2 * docs.WikiPages.Count) - 1, source.WikiPagesLookedAt, "once more, for the one more read");
+    }
+
+    [TestMethod]
     public async Task AGroupsWikiShowsWhereTheServerHasGroupWikis()
     {
         var fake = GitLabSeed.Lab();
