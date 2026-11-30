@@ -639,6 +639,41 @@ public class OutlookWebSessionTests
         Assert.AreEqual(((string?)null, (DateTimeOffset?)null), OwaTokenSession.Claims("not a token"));
     }
 
+    /// <summary>
+    /// The token in hand is kept for the next start, which takes it back and asks the browser nothing while it is good.
+    /// Every start read it from the browser again (the review of 21-Nov-2026, C2 and R9d).
+    /// </summary>
+    [TestMethod]
+    public async Task TheTokenKeptIsTakenBackByTheNextStartWhileItIsGood()
+    {
+        static string Jwt(string upn, DateTimeOffset expires)
+            => "h." + Convert.ToBase64String(Encoding.UTF8.GetBytes($$"""{"upn":"{{upn}}","exp":{{expires.ToUnixTimeSeconds()}}}""")).TrimEnd('=').Replace('+', '-').Replace('/', '_') + ".s";
+
+        var good = Jwt("jane@contoso.com", DateTimeOffset.UtcNow.AddHours(1));
+        var session = TokenSession();
+        Assert.AreEqual("", session.Export(), "nothing in hand, nothing to keep");
+        var told = 0;
+        session.Changed = () => told++;
+        Assert.IsTrue(session.Restore(good));
+        Assert.AreEqual(0, told, "what is taken back is not kept again for being taken back");
+        Assert.AreEqual("jane@contoso.com", session.Account);
+        Assert.AreEqual(good, session.Export());
+
+        // no browser: the profile and the browser named here do not exist
+        Assert.AreEqual(good, await session.TokenAsync(interactive: false, _ => { }, CancellationToken.None));
+
+        // let go when the server refuses it, and the source told, so it is not the one kept
+        session.Invalidate();
+        Assert.AreEqual(1, told);
+        Assert.AreEqual("", session.Export());
+
+        // one with less than ten minutes left, one that does not say when it ends, and what is no token: not taken
+        Assert.IsFalse(TokenSession().Restore(Jwt("jane@contoso.com", DateTimeOffset.UtcNow.AddMinutes(5))));
+        Assert.IsFalse(TokenSession().Restore("h." + Convert.ToBase64String(Encoding.UTF8.GetBytes("""{"upn":"jane@contoso.com"}""")).TrimEnd('=') + ".s"));
+        Assert.IsFalse(TokenSession().Restore("not a token"));
+        Assert.IsFalse(TokenSession().Restore(""));
+    }
+
     // far longer than a wait that ends takes: only one that would go on to its ten minutes runs into it
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(20);
 

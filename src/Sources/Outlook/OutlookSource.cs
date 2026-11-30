@@ -149,7 +149,8 @@ public sealed class OutlookSource : SourceBase, ICountable
                     var hooks = new SignInHooks(
                         () => secrets.Get("msal-cache") is { } saved ? Convert.FromBase64String(saved) : null,
                         bytes => secrets.Set("msal-cache", Convert.ToBase64String(bytes)),
-                        (title, message) => Context.PromptAsync(new PromptRequest(PromptKind.YesNo, title, message), ct));
+                        (title, message) => Context.PromptAsync(new PromptRequest(PromptKind.YesNo, title, message), ct),
+                        new KeptSignIn(secrets, WebSessionSecret, "outlook", Logger));
                     // with a sign-in window where a person asked for the start; the host's own retry signs in without one
                     var (service, directory, account, how) = await ConnectAsync(_settings, _standIn, Logger, interactive: Context.Attended, message => Context.ReportProgress(message), hooks, ct, Context.UpstreamWatcher).ConfigureAwait(false);
                     _store = new EwsMailStore(service, _settings.Kind == OutlookKind.Server ? $"{account} on {_settings.ServerUrl!.Host}" : account, _settings.ShowHidden, _settings.CalendarMonthsBack, _settings.CalendarMonthsAhead, Logger);
@@ -324,7 +325,11 @@ public sealed class OutlookSource : SourceBase, ICountable
     }
 
     /// <summary>What an app sign-in needs from where it runs: the saved sign-in (the source's secret store) and a way to show a device code; the Test button has neither.</summary>
-    internal sealed record SignInHooks(Func<byte[]?> LoadCache, Action<byte[]> SaveCache, Func<string, string, Task>? Prompt);
+    /// <param name="WebSession">Where the source keeps its web session's token between starts (<see cref="WebSessionSecret"/>); null for none.</param>
+    internal sealed record SignInHooks(Func<byte[]?> LoadCache, Action<byte[]> SaveCache, Func<string, string, Task>? Prompt, KeptSignIn? WebSession = null);
+
+    /// <summary>The name the web session's token is kept under among the source's secrets, between starts.</summary>
+    internal const string WebSessionSecret = "outlook-web-session";
 
     /// <summary>
     /// The EWS service for a mailbox, signed in: through the test's stand-in, the web session's token read from the
@@ -386,6 +391,27 @@ public sealed class OutlookSource : SourceBase, ICountable
         // a browser profile of its own per mailbox address; for Outlook on the web's address, one per cloud
         var origin = cloud.OutlookOrigin;
         var session = new OwaTokenSession(origin, browser, OutlookPlugin.ProfileDir(address ?? cloud.OutlookHost), logger);
+
+        // The token the last run kept first: while it is good the browser is not launched for it, as every start
+        // launched it. One kept for another mailbox than the settings name now is not taken; one the server has come
+        // to refuse is let go and read anew, as any other (the renewal below).
+        if (hooks?.WebSession is { } kept)
+        {
+            var who = address ?? cloud.OutlookHost;
+            foreach (var text in kept.Find(origin, who))
+            {
+                if (session.Restore(text) && (address is null || session.Account is null || string.Equals(session.Account, address, StringComparison.OrdinalIgnoreCase)))
+                {
+                    logger.LogInformation("outlook: the web session's token kept from the last run is good still; the browser is not launched for it");
+                    break;
+                }
+
+                session.Invalidate();
+            }
+
+            session.Changed = () => kept.Keep(origin, who, session.Export());
+        }
+
         progress($"Reading the sign-in to {origin.Host} from {session.BrowserName}");
         string first;
         try

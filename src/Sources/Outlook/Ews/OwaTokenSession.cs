@@ -122,7 +122,36 @@ internal sealed class OwaTokenSession
     private readonly SignInLapse _lapse = new();
 
     /// <summary>Forgets the token in hand (the server refused it): the next ask reads a fresh one.</summary>
-    public void Invalidate() => _token = null;
+    public void Invalidate()
+    {
+        _token = null;
+        Changed?.Invoke();
+    }
+
+    /// <summary>Told when the token in hand changes, read anew or let go: the source keeps what is in hand then, for its next start.</summary>
+    public Action? Changed { get; set; }
+
+    /// <summary>
+    /// The token in hand, for the source to keep among its secrets between starts; nothing where there is none. Every
+    /// start of the program read it from the browser again (the review of 21-Nov-2026, C2 and R9d). Never logged.
+    /// </summary>
+    public string Export() => _token is { } held ? held.Value : "";
+
+    /// <summary>
+    /// Takes back the token a session kept at the last run (<see cref="Export"/>), where it says when it ends and is
+    /// good for ten minutes more: until then the browser is not asked. Whether it was taken.
+    /// </summary>
+    public bool Restore(string kept)
+    {
+        if (string.IsNullOrWhiteSpace(kept) || Claims(kept) is not { ExpiresAt: { } expires } claims || expires - DateTimeOffset.UtcNow <= Margin)
+        {
+            return false;
+        }
+
+        Account = claims.Account ?? Account;
+        _token = (kept, expires);
+        return true;
+    }
 
     private string Keep(string token)
     {
@@ -130,6 +159,7 @@ internal sealed class OwaTokenSession
         Account = account ?? Account;
         _token = (token, expires ?? DateTimeOffset.UtcNow + TimeSpan.FromMinutes(20));
         _logger.LogInformation("outlook: read the web session's token for {Host}{Account}, good until {Until:HH:mm}", _origin.Host, account is null ? "" : $" as {account}", _token.Value.ExpiresAt.ToLocalTime());
+        Changed?.Invoke();
         return token;
     }
 
