@@ -1082,6 +1082,189 @@ public class FakeSharePointTests
         Assert.IsNull(documents.Root.Folder("gateway")!.File("old.txt"));
     }
 
+    /// <summary>What the tenant's upload sessions were sent and answered, in order ("PUT 202", "GET 200"), but for the best-effort DELETE of one given up.</summary>
+    private static List<string> SessionRequests(FakeSharePoint fake)
+        => fake.Requests.Where(s => FakeSharePoint.IsUploadSession(s.RawPath) && s.Method != "DELETE").Select(s => $"{s.Method} {s.Status}").ToList();
+
+    /// <summary>A file of two pieces for an upload session: ten mebibytes and a byte.</summary>
+    private static byte[] TwoPieces()
+    {
+        var bytes = new byte[GraphDrives.UploadChunkSize + 1];
+        new Random(7).NextBytes(bytes);
+        return bytes;
+    }
+
+    /// <summary>The next sending of the upload session's piece that begins at <paramref name="from"/> is answered 504: carried out first where it <paramref name="arrives"/>, or not at all.</summary>
+    private static void GatewayTimesOutOnThePiece(FakeSharePoint fake, long from, bool arrives)
+    {
+        bool IsThePiece(FakeSharePoint.Request r) => r.Method == "PUT" && FakeSharePoint.IsUploadSession(r.RawPath) && (r.Header("Content-Range") ?? "").StartsWith($"bytes {from}-", StringComparison.Ordinal);
+        if (arrives)
+        {
+            fake.TimeOutAtTheGateway(IsThePiece, 1);
+        }
+        else
+        {
+            fake.Fail(IsThePiece, 1, _ => FakeSharePoint.Response.Empty(504));
+        }
+    }
+
+    /// <summary>
+    /// The pieces of an upload session were sent again after a 504, as they were. A gateway that stops waiting says
+    /// nothing of what the server behind it did with the piece: one that had arrived is refused when it comes again
+    /// (416, "a fragment the server already received"), and that refusal was the upload's failure, for a piece that had
+    /// landed. The session is asked what it has (a GET of its address answers what it still expects), and the upload goes
+    /// on from there: with the next piece where this one arrived, with this one again where it did not (the review of
+    /// 21-Nov-2026, R16, the part left on 27-Nov).
+    /// </summary>
+    [TestMethod]
+    [DataRow(false, true, DisplayName = "a piece that arrived")]
+    [DataRow(false, false, DisplayName = "a piece that did not arrive")]
+    [DataRow(true, false, DisplayName = "the last piece, which did not arrive")]
+    public async Task APieceOfAnUploadSessionAGatewayStoppedWaitingForIsAskedAfterAndNotSentAgainUnasked(bool last, bool arrived)
+    {
+        using var fake = FakeSharePoint.Sandbox();
+        var documents = fake.TestSite.Library("Documents");
+        fake.Seed(documents, "gateway/there.txt", "x"u8.ToArray());
+        using var context = new TestSourceContext("sharepoint");
+        await using var source = await StartAsync(fake, TenantSettings(fake, SharePointSettings.AppDeviceCode), context);
+        CollectionAssert.AreEqual(new[] { "there.txt" }, await SpsTestServer.NamesAsync(source, "Documents/gateway"));
+
+        var mine = TwoPieces();
+        GatewayTimesOutOnThePiece(fake, last ? GraphDrives.UploadChunkSize : 0, arrived);
+        var file = await source.OpenAsync("Documents/gateway/big.bin", VfsOpenMode.CreateNew, None);
+        await file.WriteAsync(0, mine, None);
+        await file.DisposeAsync();
+
+        CollectionAssert.AreEqual(mine, documents.Root.Folder("gateway")!.File("big.bin")!.Content, "the file's bytes, exactly");
+        CollectionAssert.AreEqual(new (long, int)[] { (0, GraphDrives.UploadChunkSize), (GraphDrives.UploadChunkSize, 1) }, fake.GraphPieces.ToArray(), "each piece taken once, in order");
+        var expected = (last, arrived) switch
+        {
+            (false, true) => new[] { "PUT 504", "GET 200", "PUT 201" },
+            (false, false) => new[] { "PUT 504", "GET 200", "PUT 202", "PUT 201" },
+            _ => new[] { "PUT 202", "PUT 504", "GET 200", "PUT 201" },
+        };
+        CollectionAssert.AreEqual(expected, SessionRequests(fake), "the session asked before anything is sent again: " + string.Join(", ", SessionRequests(fake)));
+        Assert.AreEqual(0, Directory.GetFiles(Path.Combine(context.CacheDirectory, "uploads")).Length, "landed at its close, nothing waits");
+    }
+
+    /// <summary>
+    /// The same for a piece that got no answer at all, or a failure of the server's own (500, 502): none says what
+    /// became of the bytes, and each was the piece sent again as it was. The session is asked first.
+    /// </summary>
+    [TestMethod]
+    [DataRow(500)]
+    [DataRow(502)]
+    [DataRow(0, DisplayName = "no answer")]
+    public async Task APieceOfAnUploadSessionThatGotNoAnswerOrAFailureOfTheServersIsAskedAfterToo(int status)
+    {
+        using var fake = FakeSharePoint.Sandbox();
+        var documents = fake.TestSite.Library("Documents");
+        fake.Seed(documents, "gateway/there.txt", "x"u8.ToArray());
+        using var context = new TestSourceContext("sharepoint");
+        await using var source = await StartAsync(fake, TenantSettings(fake, SharePointSettings.AppDeviceCode), context);
+        CollectionAssert.AreEqual(new[] { "there.txt" }, await SpsTestServer.NamesAsync(source, "Documents/gateway"));
+
+        var mine = TwoPieces();
+        fake.Fail(
+            r => r.Method == "PUT" && FakeSharePoint.IsUploadSession(r.RawPath) && (r.Header("Content-Range") ?? "").StartsWith("bytes 0-", StringComparison.Ordinal),
+            1,
+            _ => status == 0 ? throw new HttpRequestException("the connection was closed") : FakeSharePoint.Response.Empty(status));
+        var file = await source.OpenAsync("Documents/gateway/big.bin", VfsOpenMode.CreateNew, None);
+        await file.WriteAsync(0, mine, None);
+        await file.DisposeAsync();
+
+        CollectionAssert.AreEqual(mine, documents.Root.Folder("gateway")!.File("big.bin")!.Content, "the file's bytes, exactly");
+        CollectionAssert.AreEqual(new (long, int)[] { (0, GraphDrives.UploadChunkSize), (GraphDrives.UploadChunkSize, 1) }, fake.GraphPieces.ToArray(), "each piece taken once, in order");
+
+        // a sending that got no answer is not among what the tenant answered
+        var expected = new[] { $"PUT {status}", "GET 200", "PUT 202", "PUT 201" }.Skip(status == 0 ? 1 : 0).ToArray();
+        CollectionAssert.AreEqual(expected, SessionRequests(fake), "the session asked before the piece is sent again: " + string.Join(", ", SessionRequests(fake)));
+    }
+
+    /// <summary>
+    /// A piece still on its way behind the gateway when the session is asked: the session says it has none of it, the
+    /// piece is sent again, and the first sending lands before the second. The second is refused as one the session has
+    /// already (416), which is the session's to explain: asked again, it says where it is, and the upload goes on from
+    /// there. Where it was the last piece, the first sending ended the session and made the file, and the second finds
+    /// no session: the upload says it does not know whether the file landed, and the source's next try lands it.
+    /// </summary>
+    [TestMethod]
+    [DataRow(false, DisplayName = "a piece")]
+    [DataRow(true, DisplayName = "the last piece")]
+    public async Task APieceThatLandsAfterTheSessionWasAskedIsNotTakenTwice(bool last)
+    {
+        using var fake = FakeSharePoint.Sandbox();
+        var documents = fake.TestSite.Library("Documents");
+        fake.Seed(documents, "gateway/there.txt", "x"u8.ToArray());
+        using var context = new TestSourceContext("sharepoint");
+        await using var source = await StartAsync(fake, TenantSettings(fake, SharePointSettings.AppDeviceCode), context);
+        source.UploadRetryAfter = _ => TimeSpan.FromMilliseconds(200);
+        CollectionAssert.AreEqual(new[] { "there.txt" }, await SpsTestServer.NamesAsync(source, "Documents/gateway"));
+
+        // the piece arrives, the gateway has stopped waiting, and the session, asked, answers as it stood before it arrived
+        var mine = TwoPieces();
+        long from = last ? GraphDrives.UploadChunkSize : 0;
+        GatewayTimesOutOnThePiece(fake, from, arrives: true);
+        fake.Fail(r => r.Method == "GET" && FakeSharePoint.IsUploadSession(r.RawPath), 1, _ => FakeSharePoint.Response.Json(200, new JsonObject { ["nextExpectedRanges"] = new JsonArray($"{from}-") }));
+        var file = await source.OpenAsync("Documents/gateway/big.bin", VfsOpenMode.CreateNew, None);
+        await file.WriteAsync(0, mine, None);
+        if (!last)
+        {
+            await file.DisposeAsync();
+            CollectionAssert.AreEqual(new[] { "PUT 504", "GET 200", "PUT 416", "GET 200", "PUT 201" }, SessionRequests(fake), string.Join(", ", SessionRequests(fake)));
+            CollectionAssert.AreEqual(new (long, int)[] { (0, GraphDrives.UploadChunkSize), (GraphDrives.UploadChunkSize, 1) }, fake.GraphPieces.ToArray(), "each piece taken once, in order");
+        }
+        else
+        {
+            var told = await Assert.ThrowsExactlyAsync<VfsException>(async () => await file.DisposeAsync());
+            Assert.AreEqual(VfsError.Unavailable, told.Error, told.Message);
+            StringAssert.Contains(told.Message, "it is not known whether the file landed");
+            await UntilAsync(() => Directory.GetFiles(Path.Combine(context.CacheDirectory, "uploads")).Length == 0, "what was kept here goes once it has landed");
+            await UntilAsync(() => context.LastHealth == ComponentHealth.Ready, "and the source is well again");
+            CollectionAssert.AreEqual(new[] { "PUT 202", "PUT 504", "GET 200", "PUT 404", "PUT 202", "PUT 200" }, SessionRequests(fake), string.Join(", ", SessionRequests(fake)));
+        }
+
+        CollectionAssert.AreEqual(mine, documents.Root.Folder("gateway")!.File("big.bin")!.Content, "the file's bytes, exactly");
+    }
+
+    /// <summary>
+    /// The last piece is the one whose arrival makes the file and ends the session. Sent again after a 504 behind which it
+    /// had arrived, it found no session (404), and the upload failed as "not found": the person was told the place was
+    /// not there, and the bytes kept here were let go as ones no try could land, for a file that had landed. The session
+    /// gone, nothing says whether it ended by making the file: the upload fails saying it is not known, the bytes stay,
+    /// and the source's next try, which is not as new, lands them.
+    /// </summary>
+    [TestMethod]
+    public async Task TheLastPieceOfAnUploadSessionThatArrivedBehindAGatewayIsNotSentAgainAndTheUploadSaysItDoesNotKnow()
+    {
+        using var fake = FakeSharePoint.Sandbox();
+        var documents = fake.TestSite.Library("Documents");
+        fake.Seed(documents, "gateway/there.txt", "x"u8.ToArray());
+        using var context = new TestSourceContext("sharepoint");
+        await using var source = await StartAsync(fake, TenantSettings(fake, SharePointSettings.AppDeviceCode), context);
+        source.UploadRetryAfter = _ => TimeSpan.FromMilliseconds(200);
+        CollectionAssert.AreEqual(new[] { "there.txt" }, await SpsTestServer.NamesAsync(source, "Documents/gateway"));
+
+        var mine = TwoPieces();
+        GatewayTimesOutOnThePiece(fake, GraphDrives.UploadChunkSize, arrives: true);
+        var file = await source.OpenAsync("Documents/gateway/big.bin", VfsOpenMode.CreateNew, None);
+        await file.WriteAsync(0, mine, None);
+        var told = await Assert.ThrowsExactlyAsync<VfsException>(async () => await file.DisposeAsync());
+        Assert.AreEqual(VfsError.Unavailable, told.Error, told.Message);
+        StringAssert.Contains(told.Message, "it is not known whether the file landed");
+        Assert.IsFalse(told.Message.Contains("_fakegraph", StringComparison.OrdinalIgnoreCase), "the session's address is in no message: " + told.Message);
+
+        // the source's next try is not as new: a second session, over what the first made
+        await UntilAsync(() => Directory.GetFiles(Path.Combine(context.CacheDirectory, "uploads")).Length == 0, "what was kept here goes once it has landed");
+        await UntilAsync(() => context.LastHealth == ComponentHealth.Ready, "and the source is well again");
+        CollectionAssert.AreEqual(mine, documents.Root.Folder("gateway")!.File("big.bin")!.Content, "the file's bytes, exactly");
+        CollectionAssert.AreEqual(new[] { "PUT 202", "PUT 504", "GET 404", "PUT 202", "PUT 200" }, SessionRequests(fake), "the piece sent once, the session asked and found gone, and the upload made again: " + string.Join(", ", SessionRequests(fake)));
+        CollectionAssert.AreEqual(
+            new (long, int)[] { (0, GraphDrives.UploadChunkSize), (GraphDrives.UploadChunkSize, 1), (0, GraphDrives.UploadChunkSize), (GraphDrives.UploadChunkSize, 1) },
+            fake.GraphPieces.ToArray(),
+            "each session took each of its pieces once");
+    }
+
     /// <summary>
     /// What Graph's documentation says of an upload session, which the tenant's answers are made from: a GET of its
     /// address answers what it has not received yet; a piece it already has is refused (416), as is one out of order; the
@@ -1141,6 +1324,59 @@ public class FakeSharePointTests
         Assert.AreEqual(404, (await SendAsync(HttpMethod.Get)).Status, "the session is over, and is not there");
         Assert.AreEqual(404, (await SendAsync(HttpMethod.Put, 2 * unit, 5)).Status);
         CollectionAssert.AreEqual(new (long, int)[] { (0, unit), (unit, unit), (2 * unit, 5) }, fake.GraphPieces.ToArray(), "each piece taken once, as the test reads what a session took");
+    }
+
+    /// <summary>
+    /// The farm's pieces (StartUpload, ContinueUpload, FinishUpload) are requests that change something, sent once: after
+    /// a 504 the upload fails saying it is not known whether the change was made, lets the pieces go (CancelUpload), and
+    /// the source's next try sends the file again from its first piece under a new upload id. Nothing Microsoft documents
+    /// says what the farm has taken of an upload or what a piece sent again comes to there (only StartUpload is said to
+    /// be idempotent), so no piece is sent again. Whichever piece it was, and whether it arrived or not, the file ends
+    /// with its bytes exactly.
+    /// </summary>
+    [TestMethod]
+    [DataRow("StartUpload", true)]
+    [DataRow("StartUpload", false)]
+    [DataRow("ContinueUpload", true)]
+    [DataRow("ContinueUpload", false)]
+    [DataRow("FinishUpload", true)]
+    [DataRow("FinishUpload", false)]
+    public async Task APieceOfTheFarmsUploadAGatewayStoppedWaitingForIsNotSentAgainAndTheUploadIsMadeAgain(string piece, bool arrived)
+    {
+        using var fake = FakeSharePoint.LabFarm();
+        var documents = fake.TestSite.Library("Documents");
+        fake.Seed(documents, "gateway/there.txt", "x"u8.ToArray());
+        using var context = new TestSourceContext("sharepoint");
+        await using var source = await StartAsync(fake, FarmSettings(fake), context);
+        source.UploadRetryAfter = _ => TimeSpan.FromMilliseconds(200);
+        CollectionAssert.AreEqual(new[] { "there.txt" }, await SpsTestServer.NamesAsync(source, "Documents/gateway"));
+
+        // three pieces: one each for StartUpload, ContinueUpload and FinishUpload
+        var mine = new byte[(2 * SharePointRestClient.UploadChunkSize) + 1];
+        new Random(11).NextBytes(mine);
+        static string? PieceOf(string rawPath) => new[] { "StartUpload", "ContinueUpload", "FinishUpload" }.FirstOrDefault(name => rawPath.Contains("/" + name + "(", StringComparison.OrdinalIgnoreCase));
+        if (arrived)
+        {
+            fake.TimeOutAtTheGateway(r => PieceOf(r.RawPath) == piece, 1);
+        }
+        else
+        {
+            fake.Fail(r => PieceOf(r.RawPath) == piece, 1, _ => FakeSharePoint.Response.Empty(504));
+        }
+
+        var file = await source.OpenAsync("Documents/gateway/big.bin", VfsOpenMode.CreateNew, None);
+        await file.WriteAsync(0, mine, None);
+        var told = await Assert.ThrowsExactlyAsync<VfsException>(async () => await file.DisposeAsync());
+        Assert.AreEqual(VfsError.Unavailable, told.Error, told.Message);
+        StringAssert.Contains(told.Message, "it is not known whether the change was made");
+
+        await UntilAsync(() => Directory.GetFiles(Path.Combine(context.CacheDirectory, "uploads")).Length == 0, "what was kept here goes once it has landed");
+        await UntilAsync(() => context.LastHealth == ComponentHealth.Ready, "and the source is well again");
+        CollectionAssert.AreEqual(mine, documents.Root.Folder("gateway")!.File("big.bin")!.Content, "the file's bytes, exactly");
+        var sent = fake.Requests.Where(s => PieceOf(s.RawPath) is not null).Select(s => $"{PieceOf(s.RawPath)} {s.Status}").ToList();
+        var first = new[] { "StartUpload", "ContinueUpload", "FinishUpload" }.TakeWhile(name => name != piece).Select(name => name + " 200").Append(piece + " 504");
+        CollectionAssert.AreEqual(first.Concat(["StartUpload 200", "ContinueUpload 200", "FinishUpload 200"]).ToList(), sent, "no piece sent again in its upload: " + string.Join(", ", sent));
+        Assert.AreEqual(1, fake.Count(s => s.RawPath.Contains("/CancelUpload(", StringComparison.OrdinalIgnoreCase)), "the pieces the farm held were let go");
     }
 
     private static bool IsUpload(bool tenant, string method, string host, string rawPath) => tenant

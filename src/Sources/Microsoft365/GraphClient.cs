@@ -330,5 +330,10 @@ public sealed class GraphClient : IDisposable
         }
     }
 
-    private static TimeSpan Backoff(int attempt) => TimeSpan.FromSeconds(Math.Min(32, 1 << attempt));
+    /// <summary>
+    /// How long to wait after a request's <paramref name="attempt"/>th try got no answer, or a failure of the server's
+    /// own that named no time, before the next: 2 s, then twice as long each time, 32 s at the most. For a caller that
+    /// sends again in its own way (an upload session's pieces) as for <see cref="SendAsync"/>.
+    /// </summary>
+    public static TimeSpan Backoff(int attempt) => TimeSpan.FromSeconds(Math.Min(32, 1 << attempt));
 }
