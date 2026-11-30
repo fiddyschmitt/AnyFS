@@ -1,0 +1,125 @@
+---
+# The Artifactory server (provisioning/artifactory/README.md): JFrog Container Registry and its PostgreSQL in Docker;
+# its setup over REST (an administrator's token, the licence terms, the repositories, the tester and what it may read);
+# then the seed: what the Artifactory source's tests read.
+
+- name: Docker, and the tools the setup and the seed use
+  ansible.builtin.apt:
+    name:
+      - docker.io
+      - docker-compose
+      - curl
+      - jq
+    state: present
+
+- name: Docker runs at boot
+  ansible.builtin.service:
+    name: docker
+    state: started
+    enabled: true
+
+- name: The server's folders
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner | default('root') }}"
+    group: "{{ item.owner | default('root') }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: /srv/artifactory, mode: "0755" }
+    - { path: /srv/artifactory/run, mode: "0700" }
+    - { path: /srv/artifactory/postgres, mode: "0700", owner: "70" }
+    # Artifactory runs as its own user (1030) and writes everything below here
+    - { path: /srv/artifactory/var, mode: "0755", owner: "1030" }
+    - { path: /srv/artifactory/var/etc, mode: "0755", owner: "1030" }
+    - { path: /srv/artifactory/var/etc/security, mode: "0700", owner: "1030" }
+    - { path: /opt/anyfs, mode: "0755" }
+
+# the alpine image's postgres user is 70: its entrypoint reads the file as that user
+- name: PostgreSQL's password, its user's to read
+  ansible.builtin.copy:
+    dest: /srv/artifactory/run/postgres-password
+    content: "{{ artifactory.database_password }}"
+    owner: "70"
+    mode: "0600"
+  no_log: true
+
+# Written once: Artifactory keeps the file from then on (it writes the password back encrypted)
+- name: Artifactory's own configuration (its database, its heap), before its first start
+  ansible.builtin.template:
+    src: artifactory-system.yaml.j2
+    dest: /srv/artifactory/var/etc/system.yaml
+    owner: "1030"
+    group: "1030"
+    mode: "0600"
+    force: false
+  no_log: true
+
+# Artifactory makes these itself at its first start, but one of its services waits five minutes for the other's key and
+# then gives up for good: on a busy PC the first start is slower than that (17-Nov-2026). Made here, nothing waits.
+- name: Artifactory's master key and join key, before its first start
+  ansible.builtin.shell: umask 077 && openssl rand -hex 32 > /srv/artifactory/var/etc/security/{{ item }} && chown 1030:1030 /srv/artifactory/var/etc/security/{{ item }}
+  args:
+    creates: "/srv/artifactory/var/etc/security/{{ item }}"
+  loop:
+    - master.key
+    - join.key
+
+- name: What the setup, the seed and the smoke test read (root's only)
+  ansible.builtin.template:
+    src: artifactory-lab.env.j2
+    dest: /root/.artifactory-lab.env
+    mode: "0600"
+  no_log: true
+
+- name: The start's watch, the setup and the seed
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/opt/anyfs/{{ item }}"
+    mode: "0755"
+  loop:
+    - artifactory-start.sh
+    - artifactory-setup.sh
+    - artifactory-seed.sh
+
+- name: Artifactory and PostgreSQL, as Docker Compose runs them
+  ansible.builtin.template:
+    src: artifactory-compose.yml.j2
+    dest: /srv/artifactory/docker-compose.yml
+    mode: "0644"
+
+- name: Artifactory and PostgreSQL running
+  ansible.builtin.command: docker compose -f /srv/artifactory/docker-compose.yml up -d
+  register: compose_up
+  changed_when: "'Started' in compose_up.stderr or 'Created' in compose_up.stderr or 'Recreated' in compose_up.stderr"
+
+# Artifactory is a dozen services in one container whose router waits about five minutes for the access service and then
+# exits for good: a start on a busy PC can be slower than that (17-Nov-2026), and only a start of the container again
+# brings it back. The watch starts it again where the router has given up, four starts in all.
+- name: Artifactory answers (a start takes some minutes, and is made again where its router gave up)
+  ansible.builtin.command: /opt/anyfs/artifactory-start.sh http://127.0.0.1:{{ artifactory.port }} 4
+  register: art_start
+  changed_when: "'starting Artifactory again' in art_start.stdout"
+
+- name: How it started
+  ansible.builtin.debug:
+    var: art_start.stdout_lines
+
+# Whatever is set up already is left as it is. It prints status lines only, never a token or a password.
+- name: Artifactory set up (the administrator's token, the licence terms, the repositories, the tester)
+  ansible.builtin.command: /opt/anyfs/artifactory-setup.sh /root/.artifactory-lab.env
+  register: art_setup
+  changed_when: "'made' in art_setup.stdout"
+
+- name: The setup's lines
+  ansible.builtin.debug:
+    var: art_setup.stdout_lines
+
+- name: The seed (the files in each repository)
+  ansible.builtin.command: /opt/anyfs/artifactory-seed.sh /root/.artifactory-lab.env
+  register: art_seed
+  changed_when: "'made' in art_seed.stdout"
+
+- name: The seed's lines
+  ansible.builtin.debug:
+    var: art_seed.stdout_lines

@@ -1,0 +1,54 @@
+# Written by the AnyFS lab's playbook: JFrog Container Registry (Artifactory) on its PostgreSQL.
+# `docker compose -f /srv/artifactory/docker-compose.yml ...`
+services:
+  postgres:
+    image: {{ artifactory.postgres_image }}
+    container_name: art-postgres
+    restart: always
+    environment:
+      POSTGRES_DB: artifactory
+      POSTGRES_USER: artifactory
+      POSTGRES_PASSWORD_FILE: /run/art/postgres-password
+    volumes:
+      - /srv/artifactory/postgres:/var/lib/postgresql/data
+      - /srv/artifactory/run/postgres-password:/run/art/postgres-password:ro
+    networks:
+      - lab
+
+  artifactory:
+    image: {{ artifactory.image }}
+    container_name: artifactory
+    restart: always
+    depends_on:
+      - postgres
+    ports:
+      # the router: the pages at /ui, the REST API at /artifactory, the access service at /access
+      - "{{ artifactory.port }}:{{ artifactory.port }}"
+    environment:
+      JF_ROUTER_ENTRYPOINTS_EXTERNALPORT: "{{ artifactory.port }}"
+      # The router waits about five minutes for the access service and then exits for good; on a PC busy with other work
+      # (17-Nov-2026) the services starting together took longer than that. So every Java service compiles with the quick
+      # compiler alone and collects garbage on two threads at most (not a collector of its own: a service that names one
+      # would not start, two being chosen), and three services the lab has no use for do not start: the message bus
+      # (jfbus) and the topology service (both Java, and among the slowest to start), and the webhooks' event service.
+      JAVA_TOOL_OPTIONS: "{{ artifactory.java_options }}"
+      JF_JFBUS_ENABLED: "false"
+      JF_TOPOLOGY_ENABLED: "false"
+      JF_EVENT_ENABLED: "false"
+      # The services the router waits for before it answers anything: the image's less those three, and less the
+      # frontend (jffe, the pages), which gives up on Artifactory after 300 tries; a slow start outlasted that, and the
+      # router then answered 503 to the REST API for good, the frontend missing. The tests use the REST API alone; the
+      # pages come up with the rest when a start is quick enough.
+      JF_ROUTER_TOPOLOGY_LOCAL_REQUIREDSERVICETYPES: "jfrt,jfac,jfmd,jfob,jfcfg"
+    volumes:
+      - /srv/artifactory/var:/var/opt/jfrog/artifactory
+    ulimits:
+      nproc: 65535
+      nofile:
+        soft: 32000
+        hard: 40000
+    networks:
+      - lab
+
+networks:
+  lab: {}

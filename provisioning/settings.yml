@@ -173,6 +173,19 @@ machines:
     memory_mb: 12288                 # two JVMs of 2 GB, Confluence's collaborative-editing process, PostgreSQL
     cpus: 4
 
+  # The Artifactory server: JFrog Container Registry in Docker on Debian, with its PostgreSQL, no domain.
+  # `vagrant up anyfs-art-1` builds it (provisioning/artifactory/README.md). It is what the Artifactory source reads
+  # from. Off by default.
+  - name: anyfs-art-1
+    os: linux
+    role: artifactory
+    autostart: false
+    ip: 192.168.0.77
+    box: bento/debian-13
+    box_version: "202510.26.0"
+    memory_mb: 6144                  # JFrog's own least for a small server: the JVM's 2 GB, its other services, PostgreSQL
+    cpus: 8                          # its dozen services start together, and one gives up on another after five minutes: with 4 they took longer
+
 linux:
   # On the upstream machine: the fixture tree the tests generate there (tests/fixtures/MakeTree), which
   # Samba shares as [fixture] and the SSHFS source serves over sshd.
@@ -250,6 +263,26 @@ atlassian:
   admin: { user: atl_admin, password: "yFWK7r-jpqmRiwmPvFdEN" }    # both products' administrator: the setup's and the seed's
   tester: { user: atl_user, password: "RPKMYj-CmPoSAA4ijLskP" }   # the tester, an ordinary user of both
 
+
+# The Artifactory server (the machine with role artifactory): JFrog Container Registry, the free edition built on
+# Artifactory's own code (it has the query language and the access service's tokens, which the open-source edition
+# lacks; its pages' own calls make the repositories, users and permissions its REST API keeps for a licensed server), on
+# PostgreSQL, as current Artifactory needs. No domain: its own users. The tester's tokens,
+# which the server makes, go to provisioning/artifactory/secrets/ (git ignores it). Throwaway values for this lab only.
+artifactory:
+  image: "releases-docker.jfrog.io/jfrog/artifactory-jcr:7.161.26"   # pinned: the last release published without a sign-in
+  postgres_image: "postgres:17.10-alpine"     # what JFrog's own compose file for that release uses
+  port: 8082                                  # the router: the pages at /ui, the REST API at /artifactory
+  heap_mb: 2048
+  java_options: "-XX:TieredStopAtLevel=1 -XX:ParallelGCThreads=2 -XX:ConcGCThreads=1"   # every Java service: see templates/artifactory-compose.yml.j2
+  database_password: "Af7ef73c-4728c5c087ef-xQ7"
+  admin:
+    user: admin                               # Artifactory's own first administrator
+    password: "Afb93279-a3928b66604a-xQ7"
+  tester:
+    user: art_user                            # reads the lab's repositories but anyfs-hidden-local
+    password: "Aff5bf99-a3a02a78996f-xQ7"
+  big_files: 20000                            # how many files the seed puts in anyfs-big-local (a walk's timing)
 # The Mac mini runs the macOS test VM (tart, on Apple's Virtualization framework); only a Mac can.
 # Vagrant runs there for it, with the vagrant-tart provider. mac.ps1 drives it from this PC: it copies
 # this file and macos/ to the Mac, then runs `vagrant` there over SSH.

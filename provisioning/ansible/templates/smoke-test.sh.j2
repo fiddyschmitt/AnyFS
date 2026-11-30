@@ -114,4 +114,26 @@ else
     check "the tester reads the space ANYFS" bash -c '[ "$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $(cat "$SECRETS/confluence-tester.token")" "$CONFLUENCE_URL/rest/api/space/ANYFS")" = 200 ]'
 fi
 {% endif %}
+{% if machine.role == 'artifactory' %}
+
+# the lab's values (the address, the accounts): root's only, read without a shell parsing them
+while IFS='=' read -r key value; do
+    [[ -z "$key" || "$key" == \#* ]] && continue
+    export "$key=$value"
+done < /root/.artifactory-lab.env
+api="$ART_URL/artifactory/api"
+# after a boot Artifactory takes a few minutes to start, and where its router gave up on a slow access service it is
+# started again (files/artifactory-start.sh): three starts at the most here
+start_said=$(/opt/anyfs/artifactory-start.sh "$ART_URL" 3)
+case "$start_said" in *"starting Artifactory again"*) warn "Artifactory's router gave up during its start: started again ($(echo "$start_said" | tail -n 1))" ;; esac
+check "service docker" systemctl is-active --quiet docker
+for container in art-postgres artifactory; do
+    check "the $container container is running" bash -c "[ \"\$(docker inspect --format '{% raw %}{{.State.Running}}{% endraw %}' $container)\" = true ]"
+done
+check "Artifactory is ready at $ART_URL" bash -c '[ "$(curl -s -m 10 -o /dev/null -w "%{http_code}" "$ART_URL/artifactory/api/v1/system/readiness")" = 200 ]'
+check "the tester's token lists the repositories it may read, and not anyfs-hidden-local" bash -c 'keys=$(curl -s -H "Authorization: Bearer $(cat "$SECRETS/tester.token")" "'"$api"'/repositories" | jq -r "[.[].key] | join(\",\")"); [[ "$keys" == *anyfs-generic-local* && "$keys" != *anyfs-hidden-local* ]]'
+check "the tester's reference token reads a file" bash -c '[ "$(curl -s -H "Authorization: Bearer $(cat "$SECRETS/tester.reference-token")" "$ART_URL/artifactory/anyfs-generic-local/README.md" | head -c 6)" = "# Docs" ]'
+check "the query language answers the tester" bash -c 'curl -s -H "Authorization: Bearer $(cat "$SECRETS/tester.token")" -H "Content-Type: text/plain" --data "items.find({\"repo\":\"anyfs-generic-local\",\"path\":\"docs\"}).include(\"name\",\"repo\",\"path\",\"size\")" "'"$api"'/search/aql" | jq -e ".results | length >= 3"'
+check "anyone reads anyfs-public-local, and nothing else" bash -c '[ "$(curl -s -o /dev/null -w "%{http_code}" "$ART_URL/artifactory/anyfs-public-local/public.txt")" = 200 ] && [ "$(curl -s -o /dev/null -w "%{http_code}" "$ART_URL/artifactory/anyfs-generic-local/README.md")" != 200 ]'
+{% endif %}
 exit $fail

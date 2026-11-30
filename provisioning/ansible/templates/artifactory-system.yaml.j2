@@ -1,0 +1,10 @@
+# Written by the AnyFS lab's playbook before Artifactory's first start; Artifactory's own from then on.
+shared:
+  # the heap, and no first-run wizard: the setup script does what the wizard would
+  extraJavaOpts: "-Xms512m -Xmx{{ artifactory.heap_mb }}m -Dartifactory.onboarding.skipWizard=true"
+  database:
+    type: postgresql
+    driver: org.postgresql.Driver
+    url: "jdbc:postgresql://postgres:5432/artifactory"
+    username: artifactory
+    password: "{{ artifactory.database_password }}"

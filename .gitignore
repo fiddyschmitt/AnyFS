@@ -512,6 +512,8 @@ provisioning/macos/tart-*.log
 # seed makes: never committed (provisioning/atlassian/README.md)
 provisioning/atlassian/licences/
 provisioning/atlassian/secrets/
+# the tokens the Artifactory lab's setup makes for its tester (provisioning/artifactory/README.md)
+provisioning/artifactory/secrets/
 
 # the Visual Studio template above ignores *.e2e, which would swallow the end-to-end test projects
 !tests/AnyFS.E2E/

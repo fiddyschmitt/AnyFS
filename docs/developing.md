@@ -200,8 +200,12 @@ records them, with `stream ` before one that asked for a streamed answer): a lim
 not read is left out, as the real one does; `Queryable` off for an edition without the query language, `HardLimit` for
 a server that cuts its answers, `QueriesAtOnce` for one that refuses queries past so many at a time. Its clock is
 `Now`: what new files are dated and what its answers' `Date` says, which is what the source's stamps are measured by.
-`ArtifactoryLiveTests` read a real server with a seed of their own when `ANYFS_TEST_ARTIFACTORY_URL` and
-`ANYFS_TEST_ARTIFACTORY_TOKEN` are set, and are skipped otherwise. There are no E2E rows for it.
+`ArtifactoryLiveTests` read the lab's server ([provisioning/artifactory](../provisioning/artifactory/README.md)) when
+`ANYFS_TEST_ARTIFACTORY_URL` (`http://192.168.0.77:8082/artifactory`) and `ANYFS_TEST_ARTIFACTORY_TOKEN` (the tester's
+access token, which the setup writes to `provisioning/artifactory/secrets/tester.token`) are set;
+`ANYFS_TEST_ARTIFACTORY_REFERENCE_TOKEN` (`tester.reference-token`) with `ANYFS_TEST_ARTIFACTORY_USER` and `_PASSWORD`
+(the tester, `art_user`, and its password in settings.yml) add the other sign-ins. One of them puts and deletes files in
+`anyfs-scratch-local`, the one repository the tester may write to. There are no E2E rows for it.
 
 ## Publish
 

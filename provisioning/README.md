@@ -18,6 +18,7 @@ two OSes' machines reach each host's mounts, so each OS is tested as a client of
 | `anyfs-ex-1` | Exchange Server Subscription Edition, one Mailbox server in the same domain, which the Outlook source's on-premises store reads from (off by default) | Windows Server 2022 (evaluation) | 192.168.0.89 | VirtualBox, this PC | `windows/ex-provision.ps1`, `windows/ex-configure.ps1` |
 | `anyfs-gitlab-1` | GitLab Enterprise Edition (no licence: the Free tier) and a runner in Docker, signing in through the same domain (LDAP, Kerberos), which the GitLab source reads from (off by default) | Debian 13 | 192.168.0.85 | VirtualBox, this PC | `ansible/tasks/gitlab.yml` |
 | `anyfs-atl-1` | Jira Software and Confluence Data Center in Docker on one PostgreSQL, set up with Data Center developer licences the repository never holds ([atlassian/README.md](atlassian/README.md)), which the Jira and Confluence sources read from (off by default) | Debian 13 | 192.168.0.78 | VirtualBox, this PC | `ansible/tasks/atlassian.yml` |
+| `anyfs-art-1` | JFrog Container Registry (the free edition built on Artifactory's own code) in Docker on its PostgreSQL ([artifactory/README.md](artifactory/README.md)), which the Artifactory source reads from (off by default) | Debian 13 | 192.168.0.77 | VirtualBox, this PC | `ansible/tasks/artifactory.yml` |
 | this PC | runs the tests; publishes the builds and shares them into the VMs | Windows 11 | 192.168.0.31 | | |
 
 The domain controller, the two farms, the Exchange server and the GitLab server are not mount hosts and `vagrant up`
@@ -152,6 +153,7 @@ PASS/WARN/FAIL lines; a FAIL stops Vagrant there.
 | `windows/sp-provision.ps1`, `windows/sp-farm-configuration.ps1`, `windows/sp-test-user.ps1`, `windows/sp-smoke-test.ps1` | A SharePoint farm: domain join, SQL Server, the farm as SharePointDsc describes it, the test account's rights in the test site; its smoke test |
 | `windows/ex-provision.ps1`, `windows/ex-configure.ps1`, `windows/ex-smoke-test.ps1`, `exchange/README.md` | The Exchange server: domain join, its prerequisites and setup, the mailboxes and the rest of its configuration; its smoke test |
 | `gitlab/README.md` | The GitLab server: what it holds and how the GitLab source reaches it |
+| `ansible/tasks/artifactory.yml`, `ansible/templates/artifactory-*`, `ansible/files/artifactory-*`, `artifactory/README.md` | The Artifactory server: its Compose file, its own configuration and env file, its setup and its seed; what it holds |
 | `sharepoint/README.md`, `sharepoint/register-app.ps1`, `sharepoint/embedded-rig.ps1` | The SharePoint test rigs (Microsoft 365 and on-premises), the app registration AnyFS ships, and the SharePoint Embedded rig in the sandbox tenant |
 | `mac.ps1` | Runs Vagrant for the macOS VM on the Mac, from this PC, over SSH |
 | `macos/Vagrantfile`, `macos/provision.sh` | The macOS VM (tart, pinned MAC address) and what runs inside it |
