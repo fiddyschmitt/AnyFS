@@ -106,6 +106,9 @@ public sealed partial class TeamsSource : SourceBase, ICountable
         Logger.LogInformation("teams: serving {Account}", _api.Account);
     }
 
+    /// <summary>The name the web session's tokens are kept under among the source's secrets, between starts.</summary>
+    internal const string WebSessionSecret = "teams-web-session";
+
     /// <summary>
     /// The live web session (spec 7.9): a browser of AnyFS's own, on a profile per account, signs in to Teams; its tokens
     /// for the chat service, the aggregator and the middle tier are read and used to call those services. One interactive
@@ -128,6 +131,22 @@ public sealed partial class TeamsSource : SourceBase, ICountable
                 : "No Edge, Chrome, Chromium or Firefox was found for the Teams web session; set one in the source's Browser setting.", permanent: true);
         var profile = WebSignInTarget.ProfileFor("teams-browser", _settings.AccountHint, "ANYFS_TEAMS_PROFILES");
         var session = new TeamsWebSession(new Uri(cloud.TeamsHost), browser, profile, _settings.AccountHint, Logger);
+
+        // What the last run kept first: tokens good for about a day, which every start read again from the page in the
+        // browser. While the one asked for below is good still, no browser is launched; one a service has come to refuse
+        // is renewed as any other is (Renew).
+        var kept = new KeptSignIn(Context.Secrets, WebSessionSecret, "teams", Logger);
+        var server = new Uri(cloud.TeamsHost);
+        foreach (var text in kept.Find(server, _settings.AccountHint))
+        {
+            if (session.Restore(text) is > 0 and var good)
+            {
+                Logger.LogInformation("teams: the web session kept from the last run has {Count} tokens good still", good);
+                break;
+            }
+        }
+
+        session.Changed = () => kept.Keep(server, _settings.AccountHint, session.Export());
         try
         {
             await session.TokenAsync(TeamsService.Aggregator, interactive: Context.Attended, m => Context.ReportProgress(m), ct).ConfigureAwait(false);

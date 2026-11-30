@@ -221,6 +221,66 @@ internal sealed class TeamsWebSession(Uri teamsHost, string browserPath, string 
         if (_tokens.TryGetValue(service, out var kept) && kept.Token == token)
         {
             _tokens.TryRemove(new KeyValuePair<TeamsService, (string Token, DateTimeOffset Expires)>(service, kept));
+            Changed?.Invoke();
+        }
+    }
+
+    /// <summary>
+    /// Told when what is in hand changes: a token read that is not the one held, one a service refused let go, the host
+    /// SharePoint's is used on seen. The source keeps what is in hand then, for its next start.
+    /// </summary>
+    public Action? Changed { get; set; }
+
+    /// <summary>
+    /// What is in hand, for the source to keep among its secrets between starts: the bearers, the host SharePoint's was
+    /// used on, and whose they are. Every start of the program opened the page in the browser to read them again, though
+    /// they are good for about a day (the review of 21-Nov-2026, C2 and R9d). Never logged.
+    /// </summary>
+    public string Export() => new JsonObject
+    {
+        ["for"] = expectedAccount,
+        ["host"] = teamsHost.Host,
+        ["sharePointHost"] = SharePointHost,
+        ["tokens"] = new JsonArray([.. _tokens.Values.Select(t => (JsonNode)t.Token)]),
+    }.ToJsonString();
+
+    /// <summary>
+    /// Takes back what a session kept at the last run (<see cref="Export"/>), where it was this account's on this cloud:
+    /// each bearer as if the page had just sent it, so another organisation's is not read and one past its time serves
+    /// nothing. How many services have one good for now.
+    /// </summary>
+    public int Restore(string kept)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(kept);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object
+                || !root.TryGetProperty("for", out var whose) || whose.ValueKind != JsonValueKind.String || !string.Equals(whose.GetString(), expectedAccount, StringComparison.OrdinalIgnoreCase)
+                || !root.TryGetProperty("host", out var where) || where.ValueKind != JsonValueKind.String || !string.Equals(where.GetString(), teamsHost.Host, StringComparison.OrdinalIgnoreCase)
+                || !root.TryGetProperty("tokens", out var tokens) || tokens.ValueKind != JsonValueKind.Array)
+            {
+                return 0;
+            }
+
+            foreach (var token in tokens.EnumerateArray())
+            {
+                if (token.ValueKind == JsonValueKind.String && token.GetString() is { Length: > 0 } bearer)
+                {
+                    Take(bearer);
+                }
+            }
+
+            if (SharePointHost is null && root.TryGetProperty("sharePointHost", out var site) && site.ValueKind == JsonValueKind.String && site.GetString() is { } host && TeamsServices.IsSharePointHost(host))
+            {
+                SharePointHost = host;
+            }
+
+            return _tokens.Keys.Count(s => Fresh(s) is not null);
+        }
+        catch (JsonException)
+        {
+            return 0;
         }
     }
 
@@ -248,8 +308,13 @@ internal sealed class TeamsWebSession(Uri teamsHost, string browserPath, string 
 
         Account ??= account;
         Mri ??= mri;
+        var held = _tokens.TryGetValue(service, out var was) ? was.Token : null;
         _tokens[service] = (token, expires.Value);
         _absent.TryRemove(service, out _);
+        if (held != token)
+        {
+            Changed?.Invoke();
+        }
     }
 
     /// <summary>
@@ -285,6 +350,7 @@ internal sealed class TeamsWebSession(Uri teamsHost, string browserPath, string 
         if (SharePointHost is null && TeamsServices.Of(aud) == TeamsService.SharePoint && Uri.TryCreate(url, UriKind.Absolute, out var used) && TeamsServices.IsSharePointHost(used.Host))
         {
             SharePointHost = used.Host;
+            Changed?.Invoke();
         }
 
         return null;

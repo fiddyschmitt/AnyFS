@@ -59,6 +59,70 @@ public class TeamsWebSessionTests
         Assert.AreEqual(renewed, await session.TokenAsync(TeamsService.ChatService, interactive: false, _ => { }, CancellationToken.None));
     }
 
+    /// <summary>
+    /// What a session has in hand is kept for the next start, which takes it back and asks the browser nothing while it
+    /// is good. Every start read the tokens from the page again (the review of 21-Nov-2026, C2 and R9d).
+    /// </summary>
+    [TestMethod]
+    public async Task WhatIsInHandIsKeptAndTakenBackByTheNextStart()
+    {
+        var told = 0;
+        var first = Session();
+        first.Changed = () => told++;
+        var chat = Jwt("https://ic3.teams.office.com", "jane@contoso.com", Contoso, "chat");
+        var aggregator = Jwt("https://chatsvcagg.teams.microsoft.com", "jane@contoso.com", Contoso, "agg");
+        var files = Jwt("https://contoso-my.sharepoint.com", "jane@contoso.com", Contoso, "files");
+        first.Take(chat);
+        first.Take(aggregator);
+        first.Take(chat); // the page sends it with every call: nothing new to keep
+        first.Take(files, "https://contoso-my.sharepoint.com/_api/v2.0/drive");
+        Assert.AreEqual(4, told, "told once for each token that is new, and once for the host SharePoint's was used on");
+        var kept = first.Export();
+
+        var next = Session();
+        Assert.AreEqual(3, next.Restore(kept));
+        Assert.AreEqual(chat, await next.TokenAsync(TeamsService.ChatService, interactive: false, _ => { }, CancellationToken.None));
+        Assert.AreEqual(aggregator, await next.TokenAsync(TeamsService.Aggregator, interactive: false, _ => { }, CancellationToken.None));
+        Assert.AreEqual(files, next.InHand(TeamsService.SharePoint));
+        Assert.AreEqual("contoso-my.sharepoint.com", next.SharePointHost);
+        Assert.AreEqual("jane@contoso.com", next.Account);
+
+        // one a service refused is let go and not kept again
+        first.Refused(TeamsService.ChatService, chat);
+        Assert.AreEqual(5, told);
+        var after = Session();
+        Assert.AreEqual(2, after.Restore(first.Export()));
+        Assert.IsNull(after.InHand(TeamsService.ChatService));
+    }
+
+    [TestMethod]
+    public void WhatWasKeptForAnotherAccountOrCloudOrIsPastItsTimeIsNotTakenBack()
+    {
+        var first = Session();
+        first.Take(Jwt("https://ic3.teams.office.com", "jane@contoso.com", Contoso));
+        var kept = first.Export();
+
+        var another = new TeamsWebSession(new Uri("https://teams.test"), "msedge.exe", Path.Combine(Path.GetTempPath(), "anyfs-unused-profile"), "bob@contoso.com", NullLogger.Instance);
+        Assert.AreEqual(0, another.Restore(kept), "the settings name another account now");
+        Assert.IsNull(another.InHand(TeamsService.ChatService));
+
+        var elsewhere = new TeamsWebSession(new Uri("https://teams.elsewhere.test"), "msedge.exe", Path.Combine(Path.GetTempPath(), "anyfs-unused-profile"), "jane@contoso.com", NullLogger.Instance);
+        Assert.AreEqual(0, elsewhere.Restore(kept), "another cloud's Teams");
+
+        // past its time: taken for nothing
+        var old = $"{B64Url("{\"alg\":\"none\"}")}.{B64Url($"{{\"aud\":\"https://ic3.teams.office.com\",\"upn\":\"jane@contoso.com\",\"tid\":\"{Contoso}\",\"oid\":\"oid-1\",\"exp\":{DateTimeOffset.UtcNow.AddMinutes(-5).ToUnixTimeSeconds()}}}")}.";
+        var spent = Session();
+        spent.Take(old);
+        var late = Session();
+        Assert.AreEqual(0, late.Restore(spent.Export()));
+        Assert.IsNull(late.InHand(TeamsService.ChatService));
+
+        // and what is no such record at all
+        Assert.AreEqual(0, Session().Restore("not json"));
+        Assert.AreEqual(0, Session().Restore("[]"));
+        Assert.AreEqual(0, Session().Restore("""{"for":"jane@contoso.com","host":"teams.test","tokens":[null,7,""]}"""));
+    }
+
     // far longer than a wait that ends takes: only one that would go on to its ten minutes runs into it
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(20);
 
