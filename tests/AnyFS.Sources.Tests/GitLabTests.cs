@@ -1803,6 +1803,85 @@ public class GitLabWikiTests
         StringAssert.Contains(await TextAsync(source, "wiki/guides/install/linux.md"), $"({fake.Server}/anyfs/docs/-/wikis/uploads/{GitLabSeed.ShotHash}/shot%201.png)");
     }
 
+    /// <summary>Every file under a folder with its length, each folder listed as a client lists it.</summary>
+    private static async Task<List<(string Path, long Length)>> FilesAsync(ISource source, string folder)
+    {
+        var files = new List<(string Path, long Length)>();
+        var pending = new Stack<string>([folder]);
+        while (pending.TryPop(out var at))
+        {
+            await foreach (var e in source.ListAsync(at, CancellationToken.None))
+            {
+                if (e.IsDirectory)
+                {
+                    pending.Push(VfsPath.Join(at, e.Name));
+                }
+                else
+                {
+                    files.Add((VfsPath.Join(at, e.Name), e.Length));
+                }
+            }
+        }
+
+        return files;
+    }
+
+    [TestMethod]
+    public async Task APagesOpenMakesItsOwnTextAndNoOther()
+    {
+        // to find a page's file each folder of the wiki on the way to it was listed, and a listing makes every page's
+        // text for its length: a search that opened every page of a wiki of N pages in one folder made N texts N times
+        // (the open items of 28-Nov-2026, row 26)
+        var fake = GitLabSeed.Lab();
+        var docs = fake.ProjectAt("anyfs/docs");
+
+        // names that are not their slugs: twins in case (pages, and folders), names Windows refuses, one that is escaped
+        foreach (var slug in new[] { "Twin", "twin", "CON", "a:b", "a_b", "guides/Install", "guides/install/windows", "guides/a%20b", "Guides/other", "deep/er/est/page" })
+        {
+            docs.WikiPages.Add(new FakeGitLab.WikiPage(slug, slug, "markdown", $"The page {slug}.\n"));
+        }
+
+        await using var source = await StartAsync(fake, "/anyfs/docs");
+        var files = await FilesAsync(source, "wiki");
+        Assert.AreEqual(docs.WikiPages.Count, files.Count);
+        Assert.AreEqual(docs.WikiPages.Count, source.WikiTextsMade, "each page's text once, for its length in its folder's listing");
+
+        var made = source.WikiTextsMade;
+        var listed = source.ListingsToFind;
+        var addresses = new List<string>();
+        foreach (var (path, length) in files)
+        {
+            var text = await TextAsync(source, path);
+            Assert.AreEqual(length, Encoding.UTF8.GetByteCount(text), path);
+            addresses.Add(text.Split('\n')[0]);
+        }
+
+        Assert.AreEqual(made + files.Count, source.WikiTextsMade, "an open makes its own page's text, and no other's");
+        Assert.AreEqual(listed, source.ListingsToFind, "and lists no folder of the wiki to find it in");
+        CollectionAssert.AreEquivalent(
+            docs.WikiPages.Select(p => (p.Format == "asciidoc" ? "// " : "") + new Uri($"{fake.Server}/anyfs/docs/-/wikis/{p.Slug}").AbsoluteUri).ToList(), addresses,
+            "every page, each by the name its folder lists it with");
+
+        // in either case, the one that has the name; its twin by the number it was given
+        StringAssert.StartsWith(await TextAsync(source, "WIKI/TWIN.MD"), $"{fake.Server}/anyfs/docs/-/wikis/Twin\n");
+        StringAssert.StartsWith(await TextAsync(source, "wiki/twin (2).md"), $"{fake.Server}/anyfs/docs/-/wikis/twin\n");
+        StringAssert.StartsWith(await TextAsync(source, "wiki/guides (2)/install (2).md"), $"{fake.Server}/anyfs/docs/-/wikis/guides/install\n");
+        StringAssert.StartsWith(await TextAsync(source, "wiki/guides (2)/install/linux.md"), $"{fake.Server}/anyfs/docs/-/wikis/guides/install/linux\n");
+        StringAssert.StartsWith(await TextAsync(source, "wiki/_CON.md"), $"{fake.Server}/anyfs/docs/-/wikis/CON\n");
+        StringAssert.StartsWith(await TextAsync(source, "wiki/a_b (2).md"), $"{fake.Server}/anyfs/docs/-/wikis/a:b\n");
+        StringAssert.StartsWith(await TextAsync(source, "wiki/guides (2)/a b.md"), $"{fake.Server}/anyfs/docs/-/wikis/guides/a%20b\n");
+
+        // what is no page's name finds nothing, and a folder is no file
+        foreach (var none in new[] { "wiki/nothing.md", "wiki/home", "wiki/twin (3).md", "wiki/CON.md", "wiki/guides (2)/nothing/linux.md", "wiki/home.md/x", "wiki/attachments" })
+        {
+            var ex = await Assert.ThrowsExactlyAsync<VfsException>(() => source.OpenAsync(none, VfsOpenMode.Read, CancellationToken.None), none);
+            Assert.IsTrue(ex.Error is VfsError.NotFound or VfsError.NotADirectory, $"{none}: {ex.Error}");
+        }
+
+        var folder = await Assert.ThrowsExactlyAsync<VfsException>(() => source.OpenAsync("wiki/guides (2)/install", VfsOpenMode.Read, CancellationToken.None));
+        Assert.AreEqual(VfsError.IsADirectory, folder.Error);
+    }
+
     [TestMethod]
     public async Task AGroupsWikiShowsWhereTheServerHasGroupWikis()
     {

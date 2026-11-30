@@ -13,6 +13,13 @@ public sealed partial class GitLabSource
             return doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Array ? doc.RootElement.EnumerateArray().Select(GlWikiPage.Parse).ToList() : [];
         }, ct);
 
+    /// <summary>How many times a wiki page's text was made (<see cref="WikiFolder.Text"/>), for tests: a listing makes each of its folder's pages', an open the one page's.</summary>
+    internal long WikiTextsMade => Interlocked.Read(ref _wikiTextsMade);
+
+    private long _wikiTextsMade;
+
+    internal void WikiTextMade() => Interlocked.Increment(ref _wikiTextsMade);
+
     /// <summary>Whether a project's wiki has pages: a wiki turned off, or kept from this account, has none.</summary>
     internal async Task<bool> HasWikiPagesAsync(WikiOwner owner, CancellationToken ct)
     {

@@ -52,6 +52,34 @@ internal sealed partial class WikiFolder(WikiOwner owner, string prefix, string 
 
     public override async Task<IReadOnlyList<GlNode>> ListAsync(GitLabSource source, CancellationToken ct)
     {
+        var (names, make) = await ShownAsync(source, ct).ConfigureAwait(false);
+        return make.Select((m, i) => m(names[i])).ToList();
+    }
+
+    /// <summary>
+    /// One page's file or one folder by its name, and only that one made. Finding one listed the folder, and a listing
+    /// makes every page's text, for its length: so an open made the text of every page of each folder on the way to
+    /// its own, and a search that opened every page of a wiki of N pages in one folder made N texts N times (the open
+    /// items of 28-Nov-2026, row 26: 253 s and 337 GiB allocated to open the 4,000 pages of such a wiki, 12 s and 21 GiB
+    /// for 1,000). The names are a listing's own, so a page is found by the name its folder shows it with.
+    /// </summary>
+    public override async Task<GlNode?> FindAsync(GitLabSource source, string path, string name, CancellationToken ct)
+    {
+        var (names, make) = await ShownAsync(source, ct).ConfigureAwait(false);
+        for (var i = 0; i < names.Count; i++)
+        {
+            if (names[i].Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                return make[i](names[i]);
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>What the folder shows: each name, and what makes the page's file or the folder of that name.</summary>
+    private async Task<(IReadOnlyList<string> Names, List<Func<string, GlNode>> Make)> ShownAsync(GitLabSource source, CancellationToken ct)
+    {
         var pages = await source.WikiAsync(owner, ct).ConfigureAwait(false);
         var level = new SortedDictionary<string, (GlWikiPage? Page, bool Folder)>(StringComparer.Ordinal);
         foreach (var page in pages)
@@ -94,8 +122,7 @@ internal sealed partial class WikiFolder(WikiOwner owner, string prefix, string 
             make.Add(n => new WikiAttachmentsFolder(owner, Uploads(pages), n));
         }
 
-        var names = GitLabNames.Unique(raw);
-        return make.Select((m, i) => m(names[i])).ToList();
+        return (GitLabNames.Unique(raw), make);
     }
 
     /// <summary>The files the pages embed, each once.</summary>
@@ -111,6 +138,7 @@ internal sealed partial class WikiFolder(WikiOwner owner, string prefix, string 
     /// </summary>
     internal static byte[] Text(GitLabSource source, WikiOwner owner, GlWikiPage page, int depth, bool cookies)
     {
+        source.WikiTextMade();
         var address = source.Api.Address.Page($"{owner.Web}/{page.Slug}").AbsoluteUri;
         var content = WikiUpload().Replace(page.Content.ReplaceLineEndings("\n"), m => cookies
             ? $"{string.Concat(Enumerable.Repeat("../", depth))}{Attachments}/{m.Groups["hash"].Value}/{m.Groups["name"].Value}"
