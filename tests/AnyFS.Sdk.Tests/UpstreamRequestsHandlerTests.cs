@@ -708,6 +708,47 @@ public class UpstreamRequestsHandlerTests
     }
 
     [TestMethod]
+    public async Task ARequestSentSynchronouslyIsAnsweredAndItsAnswerReadWithinTheLimit()
+    {
+        // HttpClient.Send reads the answer whole through the content's synchronous copy, which the watched content did
+        // not have: every request sent that way through the handler failed as one whose content cannot be read
+        // synchronously, where with no watcher it was answered
+        using var server = new Server();
+        var (client, watcher) = RealClient(TimeSpan.FromMilliseconds(300));
+        using var _c = client;
+        await Task.Run(() =>
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, server.Address + "/plain");
+            using var response = client.Send(request);
+            using var reader = new StreamReader(response.Content.ReadAsStream());
+            Assert.AreEqual("hello world", reader.ReadToEnd());
+        }).WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.AreEqual((11L, "200 OK", true), (watcher.Requests[^1].Bytes, watcher.Requests[^1].Answer, watcher.Requests[^1].IsDone));
+
+        // its body read after the headers, synchronously, as it comes
+        await Task.Run(() =>
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, server.Address + "/chunked");
+            using var response = client.Send(request, HttpCompletionOption.ResponseHeadersRead);
+            using var reader = new StreamReader(response.Content.ReadAsStream());
+            Assert.AreEqual("hello world", reader.ReadToEnd());
+        }).WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.AreEqual((11L, true), (watcher.Requests[^1].Bytes, watcher.Requests[^1].IsDone));
+
+        // and one that goes quiet fails as a connection lost part way does, long before the client's own thirty seconds
+        var started = Stopwatch.GetTimestamp();
+        var whole = await Assert.ThrowsExactlyAsync<HttpRequestException>(() => Task.Run(() =>
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, server.Address + "/stall");
+            using var response = client.Send(request);
+        }).WaitAsync(TimeSpan.FromSeconds(60)));
+        Assert.IsInstanceOfType<IOException>(whole.InnerException);
+        StringAssert.Contains(whole.InnerException.Message, "sent nothing for 0.3 s");
+        Assert.IsTrue(Stopwatch.GetElapsedTime(started) < TimeSpan.FromSeconds(15), "it did not wait for the client's timeout");
+        Assert.AreEqual(0, watcher.Running.Count);
+    }
+
+    [TestMethod]
     public void TheQuietAllowedIsTwoMinutesUnlessAnotherIsGivenAndMustBeATime()
     {
         Assert.AreEqual(TimeSpan.FromSeconds(120), UpstreamRequestsHandler.DefaultQuiet);

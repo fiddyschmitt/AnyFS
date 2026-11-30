@@ -341,6 +341,14 @@ public sealed class UpstreamRequestsHandler : DelegatingHandler
             await body.CopyToAsync(stream, cancellationToken).ConfigureAwait(false);
         }
 
+        // for a request sent synchronously (HttpClient.Send), whose answer HttpClient reads whole this way: a content
+        // without it is refused there as one that cannot be read synchronously
+        protected override void SerializeToStream(Stream stream, TransportContext? context, CancellationToken cancellationToken)
+        {
+            using var body = CreateContentReadStream(cancellationToken);
+            body.CopyTo(stream);
+        }
+
         protected override Task<Stream> CreateContentReadStreamAsync() => CreateContentReadStreamAsync(CancellationToken.None);
 
         protected override async Task<Stream> CreateContentReadStreamAsync(CancellationToken cancellationToken)
