@@ -36,6 +36,30 @@ public static class ResponseLength
         => IsPart(response) ? response.Content.Headers.ContentRange?.Length : response.Content.Headers.ContentLength;
 
     /// <summary>
+    /// The whole file's length where <paramref name="response"/> is the answer a request for the first byte asks for
+    /// (<see cref="First"/> of 1) and nothing else: 206, byte 0 to 0 of a whole whose length it says, of at least that
+    /// byte, in a body it says is one byte long. Null for anything else: the whole (200); a part that starts elsewhere,
+    /// is longer, or is of a whole of unknown length (<c>0-0/*</c>); a part with no Content-Range at all; an empty
+    /// file's 416; and a part compressed as it was sent, whose Content-Range counts the compressed bytes (HttpClient
+    /// takes the Content-Length off an answer it decompresses, so such a one says no length of its own here).
+    /// <para>
+    /// For a server whose way with a Range is not known: an answer that passes was made by something that read the
+    /// range and kept to it, so the kind its headers name and the length are the file's own. <see cref="Of"/> takes
+    /// more on trust, as is right for a server that is known to keep to ranges.
+    /// </para>
+    /// </summary>
+    public static long? OfFirstByte(HttpResponseMessage response)
+    {
+        ArgumentNullException.ThrowIfNull(response);
+        return response.StatusCode == HttpStatusCode.PartialContent
+            && response.Content.Headers.ContentLength == 1
+            && response.Content.Headers.ContentRange is { From: 0, To: 0, Length: >= 1 and var whole } range
+            && string.Equals(range.Unit, "bytes", StringComparison.OrdinalIgnoreCase)
+            ? whole
+            : null;
+    }
+
+    /// <summary>
     /// What <paramref name="body"/> holds from <paramref name="from"/> to its end, the bytes before that read and let go as
     /// they come: for a server that ignores a range and sends the whole file where its end alone is wanted (a zip
     /// archive's directory). The whole is still sent, as the server chose, but it is not held: taken whole into memory
