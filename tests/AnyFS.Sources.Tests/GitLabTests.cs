@@ -3090,6 +3090,47 @@ public class GitLabWebSessionTests
     }
 
     [TestMethod]
+    public async Task AnEmbeddedFileIsFoundByItsHashAndNoOtherHashsFolderIsMade()
+    {
+        // to find one embedded file, attachments made a folder for every hash, and for each of them went through every
+        // embedded file: U times U files gone through to find one of U, at every open of one (the open items of
+        // 28-Nov-2026, row 26: 163 ms to find one of a wiki's 4,000)
+        var fake = Lab();
+        var docs = fake.ProjectAt("anyfs/docs");
+        var hashes = Enumerable.Range(0, 12).Select(i => $"{i:x32}").ToList();
+
+        // a hash with two files, and a file two pages embed
+        docs.WikiPages.Add(new FakeGitLab.WikiPage("shots", "shots", "markdown", string.Concat(hashes.Select(h => $"![A shot](uploads/{h}/shot.png)\n")) + $"[The log](uploads/{hashes[0]}/build.log)\n"));
+        docs.WikiPages.Add(new FakeGitLab.WikiPage("shots-again", "shots again", "markdown", $"![A shot](uploads/{hashes[3]}/shot.png)\n"));
+        foreach (var hash in hashes)
+        {
+            docs.WikiUploads[$"{hash}/shot.png"] = GitLabSeed.Bytes("shot " + hash);
+        }
+
+        docs.WikiUploads[$"{hashes[0]}/build.log"] = GitLabSeed.Bytes("a log");
+        using var context = new TestSourceContext();
+        await using var source = await StartAsync(fake, new Browser(fake), context);
+        CollectionAssert.AreEqual(
+            hashes.Append(GitLabSeed.DiagramHash).Append(GitLabSeed.ShotHash).Order(StringComparer.Ordinal).ToArray(), await NamesAsync(source, "wiki/attachments"),
+            "a folder for each hash, in their order");
+        CollectionAssert.AreEqual(new[] { "shot.png", "build.log" }, await NamesAsync(source, $"wiki/attachments/{hashes[0]}"), "a hash's files, as the pages embed them");
+        CollectionAssert.AreEqual(new[] { "shot.png" }, await NamesAsync(source, $"wiki/attachments/{hashes[3]}"), "a file two pages embed, once");
+
+        // the file's own folder is listed to find it in, and no other: attachments finds a hash's folder by the hash
+        var before = source.ListingsToFind;
+        foreach (var hash in hashes)
+        {
+            Assert.IsInstanceOfType<WikiUploadFile>(await source.ResolveAsync($"wiki/attachments/{hash}/shot.png", CancellationToken.None));
+        }
+
+        Assert.AreEqual(before + hashes.Count, source.ListingsToFind, "one folder listed for each file found: its hash's");
+        Assert.AreEqual("shot " + hashes[11], Encoding.UTF8.GetString(await ReadAsync(source, $"WIKI/ATTACHMENTS/{hashes[11].ToUpperInvariant()}/SHOT.PNG")), "in either case");
+        Assert.AreEqual("a log", Encoding.UTF8.GetString(await ReadAsync(source, $"wiki/attachments/{hashes[0]}/build.log")));
+        var none = await Assert.ThrowsExactlyAsync<VfsException>(() => source.OpenAsync($"wiki/attachments/{new string('f', 32)}/shot.png", VfsOpenMode.Read, CancellationToken.None));
+        Assert.AreEqual(VfsError.NotFound, none.Error);
+    }
+
+    [TestMethod]
     public async Task WithASessionAWikisEmbeddedFilesInObjectStorageAreHadFromThere()
     {
         // the wiki's page route sends the browser session on to the store too; the session's cookies stay with GitLab

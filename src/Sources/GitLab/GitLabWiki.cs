@@ -51,7 +51,7 @@ internal sealed class GlWiki
     private readonly bool _attachments;
     private readonly Action<int>? _lookedAt;
     private readonly Lazy<Dictionary<string, WikiLevel>> _levels;
-    private readonly Lazy<IReadOnlyList<GlWikiUpload>> _uploads;
+    private readonly Lazy<WikiUploads> _uploads;
 
     /// <param name="pages">The pages, as GitLab sent them.</param>
     /// <param name="attachments">Whether the files the pages embed show, in <c>attachments</c> at the top: with a browser session.</param>
@@ -62,7 +62,7 @@ internal sealed class GlWiki
         _attachments = attachments;
         _lookedAt = lookedAt;
         _levels = new Lazy<Dictionary<string, WikiLevel>>(Levels);
-        _uploads = new Lazy<IReadOnlyList<GlWikiUpload>>(() => WikiFolder.Uploads(Pages));
+        _uploads = new Lazy<WikiUploads>(() => new WikiUploads(WikiFolder.Uploads(Pages)));
     }
 
     public IReadOnlyList<GlWikiPage> Pages { get; }
@@ -70,8 +70,8 @@ internal sealed class GlWiki
     /// <summary>Whether the embedded files show (<c>attachments</c>), and the pages' links point at them there.</summary>
     public bool Attachments => _attachments;
 
-    /// <summary>The files the pages embed, each once.</summary>
-    public IReadOnlyList<GlWikiUpload> Uploads => _uploads.Value;
+    /// <summary>The files the pages embed, each once, by the hash it was uploaded under.</summary>
+    public WikiUploads Uploads => _uploads.Value;
 
     /// <summary>
     /// What the folder at <paramref name="prefix"/> shows: the wiki's top for none, another by the slug of the pages
@@ -257,14 +257,56 @@ internal sealed partial class WikiFolder(WikiOwner owner, string prefix, string 
     }
 }
 
+/// <summary>
+/// The files a wiki's pages embed, by the hash each was uploaded under: the hashes in their order, each with its files
+/// as the pages embed them. What <c>attachments</c> shows, a folder for each hash, put together once for a read of the
+/// wiki.
+/// </summary>
+internal sealed class WikiUploads
+{
+    private readonly IReadOnlyList<GlWikiUpload>[] _files;
+
+    public WikiUploads(IReadOnlyList<GlWikiUpload> uploads)
+    {
+        var byHash = uploads.GroupBy(u => u.Hash, StringComparer.Ordinal).OrderBy(g => g.Key, StringComparer.Ordinal).ToList();
+        _files = byHash.Select(g => (IReadOnlyList<GlWikiUpload>)g.ToList()).ToArray();
+        Hashes = new NamesShown(byHash.Select(g => g.Key).ToList());
+        Count = uploads.Count;
+    }
+
+    /// <summary>How many files the pages embed.</summary>
+    public int Count { get; }
+
+    /// <summary>The hashes, in their order: each a folder's name as it is.</summary>
+    public NamesShown Hashes { get; }
+
+    /// <summary>The files under the hash at a place among <see cref="Hashes"/>.</summary>
+    public IReadOnlyList<GlWikiUpload> Under(int at) => _files[at];
+}
+
 /// <summary>The files a wiki's pages embed, as the pages link them: <c>attachments\&lt;hash&gt;\&lt;name&gt;</c>.</summary>
-internal sealed class WikiAttachmentsFolder(WikiOwner owner, IReadOnlyList<GlWikiUpload> uploads, string name) : GlFolder(name, owner.Modified)
+internal sealed class WikiAttachmentsFolder(WikiOwner owner, WikiUploads uploads, string name) : GlFolder(name, owner.Modified)
 {
     public override Task<IReadOnlyList<GlNode>> ListAsync(GitLabSource source, CancellationToken ct)
     {
-        var hashes = uploads.Select(u => u.Hash).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
-        return Task.FromResult<IReadOnlyList<GlNode>>(hashes.Select(h => (GlNode)new WikiUploadFolder(owner, uploads.Where(u => u.Hash == h).ToList(), h)).ToList());
+        var folders = new GlNode[uploads.Hashes.Count];
+        for (var i = 0; i < folders.Length; i++)
+        {
+            folders[i] = Folder(i);
+        }
+
+        return Task.FromResult<IReadOnlyList<GlNode>>(folders);
     }
+
+    /// <summary>
+    /// One hash's folder by the hash, no other made. To find one, a folder was made for every hash, and for each of
+    /// them every embedded file was gone through: U times U files to find one of U, at every open of one (the open
+    /// items of 28-Nov-2026, row 26: 13 ms to find one of a wiki's 1,000 embedded files, 163 ms one of 4,000).
+    /// </summary>
+    public override Task<GlNode?> FindAsync(GitLabSource source, string path, string name, CancellationToken ct)
+        => Task.FromResult<GlNode?>(uploads.Hashes.Find(name) is >= 0 and var at ? Folder(at) : null);
+
+    private WikiUploadFolder Folder(int at) => new(owner, uploads.Under(at), uploads.Hashes[at]);
 }
 
 /// <summary>One upload's folder (GitLab keeps each upload under a hash of its own).</summary>
