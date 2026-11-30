@@ -353,6 +353,7 @@ public class UpstreamRequestsHandlerTests
         private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
         private readonly CancellationTokenSource _stopping = new();
         private int _connections;
+        private int _disposed;
 
         public Server()
         {
@@ -461,6 +462,11 @@ public class UpstreamRequestsHandlerTests
 
         public void Dispose()
         {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
             _stopping.Cancel();
             _listener.Stop();
             _stopping.Dispose();
@@ -598,6 +604,107 @@ public class UpstreamRequestsHandlerTests
             var cancelled = await Assert.ThrowsAsync<OperationCanceledException>(async () => _ = await body.ReadAsync(buffer, gaveUp.Token));
             Assert.IsNotInstanceOfType<IOException>(cancelled);
         }
+    }
+
+    [TestMethod]
+    [DataRow("array", DisplayName = "Read into an array")]
+    [DataRow("span", DisplayName = "Read into a span")]
+    [DataRow("copy", DisplayName = "CopyTo")]
+    [DataRow("text", DisplayName = "StreamReader.ReadToEnd")]
+    public async Task ABodyThatGoesQuietPartWayFailsAReadMadeSynchronouslyToo(string how)
+    {
+        // The limit on a body that goes quiet was the asynchronous reads' alone: one made synchronously (what unpacks an
+        // archive or parses a document off the stream) waited for ever, and with it the thread that made it
+        using var server = new Server();
+        var (client, watcher) = RealClient(TimeSpan.FromMilliseconds(300));
+        using var _c = client;
+        using var response = await client.GetAsync(server.Address + "/stall", HttpCompletionOption.ResponseHeadersRead);
+        var body = await response.Content.ReadAsStreamAsync();
+        var got = new MemoryStream();
+        var reading = Task.Factory.StartNew(() =>
+        {
+            var buffer = new byte[64];
+            switch (how)
+            {
+                case "array":
+                    for (int n; (n = body.Read(buffer, 0, buffer.Length)) > 0;)
+                    {
+                        got.Write(buffer, 0, n);
+                    }
+
+                    break;
+                case "span":
+                    for (int n; (n = body.Read(buffer.AsSpan())) > 0;)
+                    {
+                        got.Write(buffer, 0, n);
+                    }
+
+                    break;
+                case "copy":
+                    body.CopyTo(got);
+                    break;
+                default:
+                    using (var reader = new StreamReader(body, leaveOpen: true))
+                    {
+                        reader.ReadToEnd();
+                    }
+
+                    break;
+            }
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        try
+        {
+            // the wait is this test's own: without the limit the read never ends, and the test says so rather than hang
+            var quiet = await Assert.ThrowsExactlyAsync<IOException>(() => reading.WaitAsync(TimeSpan.FromSeconds(15)));
+            StringAssert.Contains(quiet.Message, "sent nothing for 0.3 s", "the asynchronous read's error, word for word");
+            Assert.AreSame(quiet, watcher.Requests[^1].Error, "the request's row says why it ended");
+            if (how != "text")
+            {
+                Assert.AreEqual("only this", Encoding.UTF8.GetString(got.ToArray()), "what came before the quiet was read");
+            }
+
+            Assert.AreEqual(9, watcher.Requests[^1].Bytes);
+        }
+        finally
+        {
+            // the connection closed under a read that still waits (the old code's) lets its thread go
+            server.Dispose();
+            await reading.ContinueWith(_ => { }, TaskScheduler.Default).WaitAsync(TimeSpan.FromSeconds(15));
+            await body.DisposeAsync();
+        }
+
+        Assert.IsTrue(watcher.Requests[^1].IsDone);
+    }
+
+    [TestMethod]
+    public async Task ABodyReadSynchronouslyIsCountedAndReadToItsEndHoweverSlowlyItComes()
+    {
+        using var server = new Server();
+        var (client, watcher) = RealClient(TimeSpan.FromMilliseconds(2000));
+        using var _c = client;
+
+        // six gaps of a tenth of a second, none as long as the quiet allowed: the time is each wait's, not the body's
+        foreach (var (path, text) in new[] { ("/slow", "slow but it keeps coming"), ("/plain", "hello world"), ("/chunked", "hello world"), ("/gzip", "hello from far away") })
+        {
+            using var response = await client.GetAsync(server.Address + path, HttpCompletionOption.ResponseHeadersRead);
+            await using var body = await response.Content.ReadAsStreamAsync();
+            using var reader = new StreamReader(body);
+            Assert.AreEqual(text, await Task.Run(reader.ReadToEnd).WaitAsync(TimeSpan.FromSeconds(30)), path);
+            Assert.IsNull(watcher.Requests[^1].Error, path);
+            Assert.AreEqual(text.Length, watcher.Requests[^1].Bytes, path);
+            Assert.IsTrue(watcher.Requests[^1].IsDone, path + ": its end is the request's");
+        }
+
+        // a body that breaks off fails the synchronous read as it did, with the connection's own error
+        using (var response = await client.GetAsync(server.Address + "/half", HttpCompletionOption.ResponseHeadersRead))
+        {
+            await using var body = await response.Content.ReadAsStreamAsync();
+            var broke = await Assert.ThrowsAsync<IOException>(() => Task.Run(() => body.CopyTo(Stream.Null)).WaitAsync(TimeSpan.FromSeconds(30)));
+            Assert.IsFalse(broke.Message.Contains("sent nothing", StringComparison.Ordinal), broke.Message);
+            Assert.AreSame(broke, watcher.Requests[^1].Error);
+        }
+
+        Assert.AreEqual(0, watcher.Running.Count);
     }
 
     [TestMethod]

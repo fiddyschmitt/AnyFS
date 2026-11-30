@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Net;
 using System.Text;
 
@@ -389,7 +390,7 @@ public sealed class UpstreamRequestsHandler : DelegatingHandler
 
     /// <summary>
     /// The body as it is read: the request is over at its end, or when it is closed before that. A read that gets nothing
-    /// for <paramref name="quiet"/> fails (the reads that can be given up: the ones a caller waits on without a thread).
+    /// for <paramref name="quiet"/> fails, however it is made.
     /// </summary>
     private sealed class WatchedStream(Stream body, IWatchedRequest asked, TimeSpan quiet) : Stream
     {
@@ -403,13 +404,40 @@ public sealed class UpstreamRequestsHandler : DelegatingHandler
 
         public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
 
-        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            ValidateBufferArguments(buffer, offset, count);
+            return ReadWithin(buffer.AsMemory(offset, count));
+        }
 
         public override int Read(Span<byte> buffer)
         {
+            // a span cannot be where a read waits: the read is into an array of the pool's, and copied from it
+            var held = ArrayPool<byte>.Shared.Rent(buffer.Length);
             try
             {
-                var read = body.Read(buffer);
+                var read = ReadWithin(held.AsMemory(0, buffer.Length));
+                held.AsSpan(0, read).CopyTo(buffer);
+                return read;
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(held);
+            }
+        }
+
+        /// <summary>
+        /// A read made synchronously, within the same limit and with the same failure as one made asynchronously, because
+        /// it is that one, waited for here. A stream's own synchronous read cannot be given up: a server gone quiet held
+        /// it for ever, and with it the thread that read (what parses or unpacks an answer straight off its stream). What
+        /// is already there is handed over without a wait.
+        /// </summary>
+        private int ReadWithin(Memory<byte> buffer)
+        {
+            try
+            {
+                var reading = WithinAsync(buffer, CancellationToken.None);
+                var read = reading.IsCompletedSuccessfully ? reading.Result : reading.AsTask().GetAwaiter().GetResult();
                 Went(read, buffer.Length);
                 return read;
             }
