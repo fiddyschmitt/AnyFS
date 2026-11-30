@@ -207,32 +207,39 @@ internal sealed class OwaJsonService : IEwsService, IAddressBookService, IDispos
 
     public async Task<EwsItem?> GetItemAsync(string itemId, bool includeMime, CancellationToken ct)
     {
-        JsonElement message;
+        Held held;
         try
         {
-            message = await CallAsync("GetItem", GetItemBody([itemId], includeMime), ct).ConfigureAwait(false);
+            held = await CallHeldAsync("GetItem", GetItemBody([itemId], includeMime), ct).ConfigureAwait(false);
         }
         catch (EwsException ex) when (ex.IsNotFound)
         {
             return null;
         }
 
-        return message.TryGetProperty("Items", out var items) && items.GetArrayLength() > 0 ? ItemOf(items[0]) : null;
+        // read where it came, and the answer let go: nothing of the item is left in it
+        using (held)
+        {
+            return held.Part.TryGetProperty("Items", out var items) && items.GetArrayLength() > 0 ? ItemOf(items[0]) : null;
+        }
     }
 
     public async Task<EwsAttachmentContent?> GetAttachmentAsync(string attachmentId, CancellationToken ct)
     {
-        JsonElement message;
+        Held held;
         try
         {
-            message = await CallAsync("GetAttachment", GetAttachmentBody([attachmentId]), ct).ConfigureAwait(false);
+            held = await CallHeldAsync("GetAttachment", GetAttachmentBody([attachmentId]), ct).ConfigureAwait(false);
         }
         catch (EwsException ex) when (ex.IsNotFound)
         {
             return null;
         }
 
-        return AttachmentOf(message);
+        using (held)
+        {
+            return AttachmentOf(held.Part);
+        }
     }
 
     public async Task<IReadOnlyList<EwsItem?>> GetItemsAsync(IReadOnlyList<string> itemIds, bool includeMime, CancellationToken ct)
@@ -242,7 +249,8 @@ internal sealed class OwaJsonService : IEwsService, IAddressBookService, IDispos
             return [];
         }
 
-        var messages = await CallAllAsync("GetItem", GetItemBody(itemIds, includeMime), ct).ConfigureAwait(false);
+        using var held = await CallAllHeldAsync("GetItem", GetItemBody(itemIds, includeMime), ct).ConfigureAwait(false);
+        List<JsonElement> messages = [.. held.Part.EnumerateArray()];
         return [.. itemIds.Select((_, i) => Answered(messages, i, "GetItem") is { } m && m.TryGetProperty("Items", out var items) && items.GetArrayLength() > 0 ? ItemOf(items[0]) : null)];
     }
 
@@ -253,7 +261,8 @@ internal sealed class OwaJsonService : IEwsService, IAddressBookService, IDispos
             return [];
         }
 
-        var messages = await CallAllAsync("GetAttachment", GetAttachmentBody(attachmentIds), ct).ConfigureAwait(false);
+        using var held = await CallAllHeldAsync("GetAttachment", GetAttachmentBody(attachmentIds), ct).ConfigureAwait(false);
+        List<JsonElement> messages = [.. held.Part.EnumerateArray()];
         return [.. attachmentIds.Select((_, i) => Answered(messages, i, "GetAttachment") is { } m ? AttachmentOf(m) : null)];
     }
 
@@ -575,10 +584,6 @@ internal sealed class OwaJsonService : IEwsService, IAddressBookService, IDispos
     /// <summary>One operation: its first response message, checked.</summary>
     private Task<JsonElement> CallAsync(string action, JsonObject body, CancellationToken ct) => SendAsync(action, Envelope(action, body), "Mail", Answer.First, ct);
 
-    /// <summary>One operation on several ids: its response messages, one per id in the order asked, each unchecked (an error answers that id alone).</summary>
-    private async Task<IReadOnlyList<JsonElement>> CallAllAsync(string action, JsonObject body, CancellationToken ct)
-        => [.. (await SendAsync(action, Envelope(action, body), "Mail", Answer.All, ct).ConfigureAwait(false)).EnumerateArray()];
-
     /// <summary>What a request's answer is taken as.</summary>
     private enum Answer
     {
@@ -592,8 +597,56 @@ internal sealed class OwaJsonService : IEwsService, IAddressBookService, IDispos
         Whole,
     }
 
-    /// <summary>One request, its answer taken as <paramref name="answer"/> says. Paced, signed, tried again on a 401 (once, with a fresh token) and on a hold.</summary>
+    /// <summary>One request, its answer taken as <paramref name="answer"/> says, as a copy of its own: for the answers that are small.</summary>
     private async Task<JsonElement> SendAsync(string action, string envelope, string app, Answer answer, CancellationToken ct)
+    {
+        using var held = await SendHeldAsync(action, envelope, app, answer, ct).ConfigureAwait(false);
+        return held.Part.Clone();
+    }
+
+    /// <summary>One operation: its first response message, checked, in the answer it came in (<see cref="Held"/>).</summary>
+    private Task<Held> CallHeldAsync(string action, JsonObject body, CancellationToken ct) => SendHeldAsync(action, Envelope(action, body), "Mail", Answer.First, ct);
+
+    /// <summary>One operation on several ids: its response messages as an array, each unchecked, in the answer they came in (<see cref="Held"/>).</summary>
+    private Task<Held> CallAllHeldAsync(string action, JsonObject body, CancellationToken ct) => SendHeldAsync(action, Envelope(action, body), "Mail", Answer.All, ct);
+
+    /// <summary>
+    /// A part of an answer in the answer itself, which whoever takes it lets go when it has read the part. For a message
+    /// with its MIME and for an attachment: the part was copied out of the answer to hand it on, a second time the size
+    /// of an answer that is nearly all one attachment (the review of 21-Nov-2026, P9; row 20 of the list of 28-Nov-2026).
+    /// </summary>
+    private readonly struct Held(JsonDocument answer, JsonElement part) : IDisposable
+    {
+        public JsonElement Part => part;
+
+        public void Dispose() => answer.Dispose();
+    }
+
+    /// <summary>
+    /// An answer's JSON. One that is the service's own (a success) is parsed as it comes off the connection, so it is
+    /// held once, by its document: it was read whole by the HTTP client first and then again by the parser, twice the
+    /// size of the answer in buffers (the review of 21-Nov-2026, P9). A failure's is small and read whole first, as it
+    /// was, so that its words can be read again for the message.
+    /// </summary>
+    private static async Task<JsonDocument> ReadAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        if (!response.IsSuccessStatusCode || response.Content.Headers.ContentLength == 0)
+        {
+            return await JsonBody.ReadAsync(response.Content, ct).ConfigureAwait(false);
+        }
+
+        var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        await using (stream.ConfigureAwait(false))
+        {
+            return await JsonDocument.ParseAsync(stream, cancellationToken: ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// One request, its answer taken as <paramref name="answer"/> says and handed over in the answer it is part of.
+    /// Paced, signed, tried again on a 401 (once, with a fresh token), on a hold, and where the answer breaks off.
+    /// </summary>
+    private async Task<Held> SendHeldAsync(string action, string envelope, string app, Answer answer, CancellationToken ct)
     {
         var renew = false;
         for (var attempt = 1; ; attempt++)
@@ -611,7 +664,7 @@ internal sealed class OwaJsonService : IEwsService, IAddressBookService, IDispos
             HttpResponseMessage response;
             try
             {
-                response = await _http.SendAsync(request, HttpCompletionOption.ResponseContentRead, ct).ConfigureAwait(false);
+                response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             }
             catch (HttpRequestException ex) when (attempt < Attempts)
             {
@@ -661,15 +714,31 @@ internal sealed class OwaJsonService : IEwsService, IAddressBookService, IDispos
                 JsonDocument document;
                 try
                 {
-                    // from its bytes, not through a string (JsonBody); the text is read only for an error's words
-                    document = await JsonBody.ReadAsync(response.Content, ct).ConfigureAwait(false);
+                    // from its bytes, not through a string, and a success's as it comes (ReadAsync)
+                    document = await ReadAsync(response, ct).ConfigureAwait(false);
                 }
                 catch (JsonException)
                 {
-                    throw new EwsException(((int)response.StatusCode).ToString(CultureInfo.InvariantCulture), $"{_origin.Host} answered {action} with something other than JSON ({(int)response.StatusCode} {response.ReasonPhrase}; {Trim(await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false))})", transient: (int)response.StatusCode >= 500);
+                    // a failure's words are there to read again; a success's went by as they were parsed
+                    var said = response.IsSuccessStatusCode ? "" : "; " + Trim(await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+                    throw new EwsException(((int)response.StatusCode).ToString(CultureInfo.InvariantCulture), $"{_origin.Host} answered {action} with something other than JSON ({(int)response.StatusCode} {response.ReasonPhrase}{said})", transient: (int)response.StatusCode >= 500);
+                }
+                catch (IOException ex) when (!ct.IsCancellationRequested)
+                {
+                    // the answer broke off or went quiet part way: as a request that got none, which is what it was
+                    // while the HTTP client read the answer whole itself
+                    if (attempt < Attempts)
+                    {
+                        _logger.LogInformation("outlook: the answer to {Action} from {Host} broke off ({Error}); trying again", action, _origin.Host, ex.Message);
+                        _pace.Hold(null);
+                        continue;
+                    }
+
+                    throw new HttpRequestException($"the answer to {action} from {_origin.Host} broke off: {ex.Message}", ex);
                 }
 
-                using (document)
+                var handed = false;
+                try
                 {
                     var root = document.RootElement;
                     if (!response.IsSuccessStatusCode)
@@ -694,12 +763,13 @@ internal sealed class OwaJsonService : IEwsService, IAddressBookService, IDispos
                             throw new EwsException(code, $"{action}: {Str(body, "MessageText") ?? code}");
                         }
 
-                        return root.Clone();
+                        handed = true;
+                        return new Held(document, root);
                     }
 
                     if (!root.TryGetProperty("Body", out var responseBody) || !responseBody.TryGetProperty("ResponseMessages", out var messages) || !messages.TryGetProperty("Items", out var items) || items.GetArrayLength() == 0)
                     {
-                        throw new EwsException("NoResponse", $"{action}: {_origin.Host} answered without a response message ({Trim(await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false))})");
+                        throw new EwsException("NoResponse", $"{action}: {_origin.Host} answered without a response message ({Trim(root.GetRawText())})");
                     }
 
                     if (answer == Answer.All)
@@ -710,7 +780,8 @@ internal sealed class OwaJsonService : IEwsService, IAddressBookService, IDispos
                             continue;
                         }
 
-                        return items.Clone();
+                        handed = true;
+                        return new Held(document, items);
                     }
 
                     var message = items[0];
@@ -727,7 +798,15 @@ internal sealed class OwaJsonService : IEwsService, IAddressBookService, IDispos
                         throw new EwsException(code, $"{action}: {Str(message, "MessageText") ?? code}", transient);
                     }
 
-                    return message.Clone();
+                    handed = true;
+                    return new Held(document, message);
+                }
+                finally
+                {
+                    if (!handed)
+                    {
+                        document.Dispose();
+                    }
                 }
             }
         }
