@@ -1,5 +1,183 @@
 # Changelog
 
+## 0.3.0 (2026-12-02)
+
+The release notes are in [docs/release-notes/v0.3.0.md](docs/release-notes/v0.3.0.md).
+
+### Sources: nine new, and the others
+
+- **3DX** (`3dx`, spec 7.6): a 3DEXPERIENCE platform's documents (3DSpace) as Mount3DX shows them, a folder per
+  document revision ("Name Rev A (Title)") with its files by title, and `_link.url` and `_metadata.json` beside them
+  ("Show _link.url and _metadata.json"). Listed through 3DSearch, several pages of results at a time ("Queries at a
+  time"), each page's documents described in one request; the index is kept between starts. Sign-in: the platform's
+  single sign-on in a browser of AnyFS's own (the web session, step for step as Mount3DX signs in), or a Windows
+  account, as yourself or by name. Each download ticket is asked with a CSRF token just given; a file 3DX gives no
+  ticket for is looked up afresh in its document, and a document 3DX fails to describe is passed over while the rest
+  are listed. Read-only.
+- **Outlook** (`outlook`, spec 7.7): three stores behind one source, told apart by the first field. A `.pst` or `.ost`
+  path is read by **LibOutlook** (`src/LibOutlook`), AnyFS's own reader of Outlook's data files: positional reads, a
+  mapping only where Outlook's lock bars them, the column stores of a 4 KiB OST, recurring series and their
+  occurrences, a damaged heap read around. An email address is a mailbox on Exchange Online, through the web session
+  (Outlook on the web's own service with the token it mints: no app registration) or an app sign-in and Microsoft
+  Graph; an Exchange server's address is EWS over SOAP with a Windows account. Folders by year and month, a folder
+  per item with `message.md`, `message.eml` (S/MIME mail as signed or encrypted; its Markdown from the decrypted
+  message, the signature checked, with MimeKitLite and the CMS classes) and its attachments; contacts as `.vcf`,
+  appointments as `.ics`; Address Books (the organisation's address lists through the web session, NSPI on an
+  Exchange server). A mailbox's listing is kept between starts, a refresh syncs only the folders whose change marks
+  moved, and "Count files on start" lists every message. Several items, and several attachments, in one request.
+  **Detect** (Windows) offers classic Outlook's mailboxes and data files. Read-only.
+- **GitLab** (`gitlab`, spec 7.8): a server, group or project from the address, on GitLab.com or self-managed. A
+  server shows every project the account can see, as GitLab's Explore lists them, read in ranges of ids side by
+  side. Each project's repository on its default branch, every branch and every tag (a tree read whole once at a
+  commit, its folders stamped by the commit), its wiki and a group's, its issues and merge requests (a folder each:
+  Markdown with the comments at the end of `issue.md`, the changes, the attachments), its pipelines with each job's
+  log (asked for only when read) and artifacts (an archive read as it comes, a file in it found by its name), its
+  releases with their notes and files. Sign-in: an access token, the web
+  session (the server's own sign-in, SAML or OIDC included), or a Windows account through GitLab's Kerberos sign-in,
+  as yourself or by name. The server's limits are kept to by its own RateLimit headers, a client's request goes ahead
+  of the walk's, and the walk's pace is in the settings ("Requests a second", "Projects at a time"). Read-only.
+- **Microsoft Teams** (`teams`, spec 7.9): the account's teams, channels and chats as Markdown, each conversation's
+  whole history (earlier messages by month) with reactions, edits and deletions; `team.md`, `channel.md`, `chat.md`
+  (who is in it, who started it, what is pinned), `calls.md`, `activity.md`, `groups.md` and `all-groups.md`; each
+  channel's files, each post's and chat's attachments and inline images; meetings with `meeting.md` and their
+  recordings. The web session only: the Teams web client runs in a browser of AnyFS's own, and the tokens it mints
+  read Microsoft's Teams services (the chat service, the aggregator, the middle tier), with SharePoint's or Graph's
+  for files. The cloud is found from the account (global, GCC High, DoD). Listings are kept across restarts, and a
+  conversation is read only as far as it changed. Read-only.
+- **Jira and Confluence** (`jira`, `confluence`, spec 7.10), Data Center: Jira's server, project, saved filter or
+  board as a folder per issue (`issue.md` with its fields, description and comments, and its attachments), whole
+  issues read as many at once as the server answers; Confluence's server, space or page as a folder per page (its
+  Markdown, attachments and child pages) and each space's blog. A walk asks for the issues and pages that changed,
+  and after a restart for what changed since the last run's read. Sign-in, as for Bitbucket and Bamboo: a personal
+  access token, the web session, or a user name and password (Seraph's form, or the two-step verification login of
+  Jira 10.2+ and Confluence 9.1+). Read-only.
+- **Bitbucket** (`bitbucket`, spec 7.11) and **Bamboo** (`bamboo`, spec 7.12), Data Center: Bitbucket's server, project
+  or repository as each repository's files on its branches and tags (a file kept by its content and read once,
+  however many commits hold it) and its pull requests as Markdown with their diffs; Bamboo's server, project or plan
+  as each plan's builds in Markdown with the jobs' logs and the artifacts they kept. After a restart a file opens from
+  the kept listings without its folder being asked for. Read-only.
+- **Artifactory** (`artifactory`, spec 7.13): a server, repository or folder, as the folders and files of its local,
+  remote and virtual repositories, listed by AQL (a whole subtree in one query, a repository kept by its "changed
+  since" stamp); a query whose answer breaks off or goes quiet is asked again. Sign-in: an access token (an identity
+  token, an access token or an API key; a reference token's account asked of the access service), the web session
+  (the server's own sign-in, then the code of JFrog's client sign-in, Artifactory 7.64+), a user name and password,
+  or none. Read-only.
+- **SharePoint**: a walk asks what changed (Graph's delta of a drive, the REST change log of a library) and lists
+  those folders; the web session is kept between starts and the browser launched only when it has lapsed; an upload
+  that fails is kept and tried again, in this run and the next, and one that can never land is told at the close; an
+  upload in pieces that fails leaves the file that was there; a rename over a file replaces it in one move; a file
+  changed since its folder was listed is read whole; Graph's download address is asked once, not at every read; a
+  REST upload of 8 to 10 MiB is no longer left empty. The suites run against stand-ins of a farm and of a tenant
+  (`tests/AnyFS.Sources.Tests/FakeSharePoint`).
+- **Mirror and SSHFS**: Mirror counts 8 folders of a path and 8 paths at a time (`countThreadsPerPath`,
+  `countPathsInParallel`), and a folder it may not read is an error. SFTP: a save that did not reach the server fails
+  its close, a time set on a file still open holds after the close, a copy into a folder lists it once, a stat in a
+  long folder asks about the one path, and a run's first calls go over the open connection while the others connect.
+  Both remember a place that cannot be reached and try it again every ten seconds.
+
+### Kept listings and walks
+
+- **KeptListings** (SDK; SharePoint, GitLab, Teams, Jira, Confluence, Bitbucket, Bamboo, Artifactory): a slow
+  source's folder listings, kept and filled by walks of its tree. They are held as bytes (about 90 B an entry) and on
+  disk in a SQLite database (`listings.db`, Microsoft.Data.Sqlite), written as a walk goes, so a run closed part way
+  resumes. A folder's stamp (a library's change token, a project's activity, a commit, a conversation's last
+  message) keeps what has not changed; a walk told what changed below a stamped folder lists that and leaves the
+  rest unread; a database that cannot be opened is put aside and the listings walked again.
+- **Walks are the only check**: a kept folder is checked by the next walk and at no other time, a folder whose
+  listing failed stays so until then, and a folder listed twice within five seconds is fetched afresh. "Count files
+  on start" is the first walk; a source that counts itself is asked whenever it is on. A count has a row in the
+  Operations tab for each folder it goes through, a bar on the tile where the source says how far it has got, and a
+  total that is a lower bound where it left folders out.
+- **What a source keeps of the answers** (`RequestCache`, Common) is bounded by what the answers weigh, 64 MB a
+  source, as well as by their number; a long read puts its text by on disk (Confluence's spaces).
+- **No caps that the settings do not say**: the fixed rates and connection counts of GitLab, the Atlassian products
+  and Teams are gone, and each source's pace is a setting. The one pace kept is Microsoft 365's 10 requests a second,
+  for SharePoint Online and now for Teams' requests to SharePoint and Graph.
+
+### The window and the host
+
+- **The Operations tab** (spec 11.5): every operation asked of a source, as it runs and for five seconds after, with
+  its source, path, duration, detail and result; filters per source and by duration; "Asked of: AnyFS, Source,
+  Either", with a row for each request a source sends to what is behind it (`ISourceContext.UpstreamWatcher`).
+  `anyfs status --operations` reports the same.
+- **The window**: a Detect button for plugins that can find their sources on the machine (`IDetectable`); a
+  collection's sources grouped by type, then by name; the types' icons, drawn alone in their badges and in the Add
+  dialogs' lists; Copy path beside Open containing folder; a bar that fills where a count's progress is known, and a
+  small one beside the file count where it is not; a status that wraps; a clearer border in dark mode. Its calls into
+  the engine do their work off its thread, its thread runs ahead of the sources', the garbage collector takes memory
+  to be short only from 97% in use (`System.GC.HighMemoryPercent`), a hold-up of a quarter second is logged, and an
+  exception on its thread is logged while the window goes on.
+- **The host**: one AnyFS runs on a settings folder at a time (`state/anyfs.lock`; a second `anyfs serve` exits with
+  3); what goes wrong with the settings as AnyFS starts is told to the person; settings and state files are written
+  though another program holds them a moment; secrets are encrypted outside the secret store's lock. Collections and
+  sources stop all at once; a change made while the engine starts finds it started or not; a source or mount that
+  will not stop holds up no other change; a mount that failed to start is tried again; a count that throws leaves
+  the source up. A person's call stops waiting for a server that sends nothing (`silenceLimitSeconds`, 60 by
+  default, set in the source's dialog). Renaming a collection moves its mounts to the new name.
+
+### Mounts
+
+- **SMB is LibSmb** (`src/LibSmb`, spec 8.2): AnyFS's own SMB 2/3 server in C#, in the process, in place of
+  portable-smb-server (`scripts/go-servers.json` and its fetch script are gone). Dialects 2.0.2 to 3.0.2, NTLMv2 or
+  guest, signing, compounding and Apple's macOS extensions; a connection's requests run side by side
+  (`requestsAtATime`, 64) and slow ones go asynchronous; reads and writes of 64 KiB; one open's reads and writes in
+  the order they came; a source that does not answer is an unreachable host. A drive letter Windows refuses as the
+  mount starts is tried again; a port Windows calls forbidden is said to be taken. LibSmb is a NuGet package of its
+  own, published by a `libsmb-v<version>` tag (`libsmb.yml`).
+- **WinFsp**: a folder whose listing fails is an error, not an empty folder; an open only to look at a file opens
+  nothing in the source; a file is looked up once for an open; an open that truncates a file cuts it; a query for one
+  name asks about that name; a long listing is handed over in a time that goes with its length; what is open as the
+  volume goes is closed; whether the driver is there is looked up once in five seconds.
+- **FUSE**: a source that does not answer is `EHOSTDOWN`; a read that fails after its open is `EIO`.
+- **WebDAV**: a folder's listing is written as it is made, and one broken off ends its answer so that the client is
+  told; a request's path is decoded once; an XML body is refused past its limit, and one that is not well-formed is a
+  400 at the root too; the root names no collection before sign-in; a copy that fails part way is given up.
+- **FTP**: a login sees only the collections whose password it gave; a REST offset is for the transfer that follows
+  it; a line over 8,192 bytes is answered; a transfer has one final reply; the idle timeout holds after a transfer;
+  what no handler expected is answered and logged, and the session goes on.
+- **HTTP**: an address the LAN reaches is warned of; a HEAD and a "not modified" open no file; a download reads a
+  megabyte ahead (WebDAV's too).
+- **Every mount**: a file is shown read-only only when it is read-only itself; a write that broke off is given up,
+  not kept as far as it came; a file whose close fails is a warning in the log.
+
+### Sign-ins
+
+- **`AnyFS.Sources.Common`** (spec 7.0) holds what the sources share: the web session, Windows accounts, the cookie
+  jar, the pace of requests, the answers kept, one loop that sends GitLab's, the Atlassian products', Artifactory's
+  and Teams' requests, one JSON reader, HTML as Markdown in one place (where nesting cannot end the program).
+  **`AnyFS.Sources.Microsoft365`** holds the Microsoft clouds, the app sign-in and the Graph client.
+- **Web sessions**: one browser launcher and DevTools client; Firefox driven over WebDriver BiDi, and geckodriver
+  carried in every build (`scripts/geckodriver.json`), so a Firefox sign-in downloads nothing; the Browser setting's
+  browser, or a sign-in that says it is not there; nothing a WebDriver session starts outlives it, and a Browser
+  setting naming Firefox no longer blocks the person's own Firefox. A session is kept between starts; only a start a
+  person asked for shows a sign-in window, and a sign-in refused or left waits for Retry; a sign-in is made again by
+  one shared renewal, kept by the source that made it, and taken by another source of the same host that starts just
+  after; a sign-in goes to the server and to no other host.
+
+### SDK
+
+- `SdkInfo.SdkVersion` is 0.3.0: a 0.2 host refuses a plugin built against this SDK.
+- New: `KeptListings` and `KeptListingsOptions`, with `ListingStore`, `SqliteListingStore`, `ListingCodec` and
+  `TreeChanges`; `Walks`; `SafeNames`, the name maker behind the Atlassian, GitLab and Teams sources; `IDetectable` and
+  `DetectedSource`; `IUpstreamWatcher` and `UpstreamRequestsHandler`; `UpstreamPatience`; `ReachMemory`;
+  `HttpValidators`; `SourceCounters.EnterFolder`. `SourceBase` keeps a source's health (`MarkDegraded`, `MarkHealthy`,
+  `Guard`).
+- Changed: `ListingCache` finds the folders under one by a sorted index and has a `Version`; its refresh-window
+  constructor and `ListAsync`, obsolete in 0.2, are gone. `SequentialReadAhead` keeps a fill for each place a handle
+  reads at; `VfsFileStream` can read ahead and open its file when first read; `SpoolCache`'s cost at each open no
+  longer grows with the files it holds, and a file of no bytes is answered as one. `docs/plugin-authoring.md` covers
+  the new members a plugin uses.
+
+### Build and the lab
+
+- geckodriver for each runtime (`scripts/fetch-geckodriver.ps1`); CI caches WinFsp's installer and geckodriver by
+  their pin files. MimeKitLite (MIT) and System.Security.Cryptography.Pkcs for S/MIME, Microsoft.Data.Sqlite for the
+  listings database.
+- Lab machines (`provisioning/`): an Exchange Server (`anyfs-ex-1`), a GitLab server (`anyfs-gitlab-1`), an
+  Artifactory server (`anyfs-art-1`, JFrog Container Registry), and Jira and Confluence Data Center (`anyfs-atl-1`,
+  which needs a licence key of your own). End-to-end rows for GitLab, and `tests/LibSmb.E2E`, LibSmb's own,
+  with a slow source among its rows.
+
 ## 0.2.0 (2026-10-22)
 
 The release notes are in [docs/release-notes/v0.2.0.md](docs/release-notes/v0.2.0.md).
