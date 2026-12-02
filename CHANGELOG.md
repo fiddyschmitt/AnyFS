@@ -118,7 +118,7 @@ The release notes are in [docs/release-notes/v0.3.0.md](docs/release-notes/v0.3.
 ### Mounts
 
 - **SMB is LibSmb** (`src/LibSmb`, spec 8.2): AnyFS's own SMB 2/3 server in C#, in the process, in place of
-  portable-smb-server (`scripts/go-servers.json` and its fetch script are gone). Dialects 2.0.2 to 3.0.2, NTLMv2 or
+  the separate server (`scripts/go-servers.json` and its fetch script are gone). Dialects 2.0.2 to 3.0.2, NTLMv2 or
   guest, signing, compounding and Apple's macOS extensions; a connection's requests run side by side
   (`requestsAtATime`, 64) and slow ones go asynchronous; reads and writes of 64 KiB; one open's reads and writes in
   the order they came; a source that does not answer is an unreachable host. A drive letter Windows refuses as the
