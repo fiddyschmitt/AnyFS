@@ -19,7 +19,9 @@
     </StackPanel>
     <!-- each column scrolls on its own: the provider list inside its own ListBox, the form inside its own
          ScrollViewer (one ScrollViewer around both laid the list out at its full height; see SourceDialog.axaml) -->
-    <Grid ColumnDefinitions="260,16,*">
+    <!-- ClipToBounds: given less height than the column's caption and filter take, it is cut off here rather than
+         drawn over the OK and Cancel row docked below it -->
+    <Grid ColumnDefinitions="260,16,*" ClipToBounds="True">
       <DockPanel Grid.Column="0" IsVisible="{Binding IsNew}">
         <TextBlock DockPanel.Dock="Top" Classes="caption" Text="Mount provider" />
         <TextBox DockPanel.Dock="Top" Text="{Binding Filter}" PlaceholderText="Filter providers" Margin="0,0,0,6" AutomationProperties.Name="Filter providers" />
@@ -29,7 +31,7 @@
           <ToggleButton Classes="pill" Content="No admin" IsChecked="{Binding NoAdminOnly}" ToolTip.Tip="Hide providers that need an administrator to install something first" />
         </StackPanel>
         <!-- a plain StackPanel, not the virtualizing one: see SourceDialog.axaml -->
-        <ListBox ItemsSource="{Binding VisibleProviders}" SelectedItem="{Binding SelectedProvider}" MinHeight="200">
+        <ListBox ItemsSource="{Binding VisibleProviders}" SelectedItem="{Binding SelectedProvider}">
           <ListBox.ItemsPanel>
             <ItemsPanelTemplate>
               <StackPanel />
