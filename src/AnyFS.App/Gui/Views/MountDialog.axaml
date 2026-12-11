@@ -60,11 +60,14 @@
           </ListBox.ItemTemplate>
         </ListBox>
       </DockPanel>
-      <StackPanel Grid.Column="0" IsVisible="{Binding !IsNew}">
-        <TextBlock Classes="caption" Text="Mount provider" />
-        <TextBlock Text="{Binding SelectedProvider.DisplayName, FallbackValue=''}" FontWeight="SemiBold" />
-        <TextBlock Classes="muted" Text="{Binding SelectedProvider.Description, FallbackValue=''}" TextWrapping="Wrap" />
-      </StackPanel>
+      <!-- editing: the type and its description, which can be long, scroll on their own like the form beside them -->
+      <ScrollViewer Grid.Column="0" IsVisible="{Binding !IsNew}" VerticalScrollBarVisibility="Auto">
+        <StackPanel>
+          <TextBlock Classes="caption" Text="Mount provider" />
+          <TextBlock Text="{Binding SelectedProvider.DisplayName, FallbackValue=''}" FontWeight="SemiBold" />
+          <TextBlock Classes="muted" Text="{Binding SelectedProvider.Description, FallbackValue=''}" TextWrapping="Wrap" />
+        </StackPanel>
+      </ScrollViewer>
 
       <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto">
         <StackPanel>
