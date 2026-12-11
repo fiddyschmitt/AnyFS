@@ -55,8 +55,15 @@ public class DialogLayoutTests
         {
             await Session.Dispatch(async () =>
             {
+                // every built-in plugin and provider, for a list long enough to scroll; Collection 1, which a first
+                // start makes, is disabled so its native mount (FUSE in the real ~/anyfs, WinFsp, SMB) isn't started
                 await using var engine = new AnyFsEngine(SettingsPaths.Resolve(Path.Combine(root, "settings")), BuiltIns.CreateRegistry(), NullLoggerFactory.Instance);
                 engine.Load();
+                foreach (var collection in engine.Settings.Collections)
+                {
+                    collection.Enabled = false;
+                }
+
                 await engine.StartAsync(null, CancellationToken.None);
                 var (dialog, items) = create(engine);
                 dialog.SizeToContent = SizeToContent.Manual;
