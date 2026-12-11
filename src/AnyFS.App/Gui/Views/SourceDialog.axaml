@@ -18,40 +18,51 @@
         <Button Content="Cancel" IsCancel="True" Click="Cancel_Click" MinWidth="80" />
       </StackPanel>
     </StackPanel>
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
-      <Grid ColumnDefinitions="240,16,*">
-        <!-- (1) the plugin -->
-        <DockPanel Grid.Column="0" IsVisible="{Binding IsNew}">
-          <TextBlock DockPanel.Dock="Top" Classes="caption" Text="Source type" />
-          <!-- with hundreds of source types the list needs a filter: name, description or type id -->
-          <TextBox DockPanel.Dock="Top" Text="{Binding Filter}" PlaceholderText="Filter source types" Margin="0,0,0,6" AutomationProperties.Name="Filter source types" />
-          <ListBox ItemsSource="{Binding VisiblePlugins}" SelectedItem="{Binding SelectedPlugin}" MinHeight="200">
-            <ListBox.ItemTemplate>
-              <DataTemplate x:DataType="vm:PluginChoiceViewModel">
-                <Grid ColumnDefinitions="Auto,*" Margin="0,2">
-                  <Border Classes="badge" Classes.icon="{Binding IconKey, Converter={x:Static g:Converters.HasPluginIcon}}" Width="26" Height="26" Margin="0,0,8,0">
-                    <Panel>
-                      <TextBlock Text="{Binding Initial}" />
-                      <Image Source="{Binding IconKey, Converter={x:Static g:Converters.PluginIcon}}" />
-                    </Panel>
-                  </Border>
-                  <StackPanel Grid.Column="1">
-                    <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" />
-                    <TextBlock Classes="muted" Text="{Binding Description}" TextWrapping="Wrap" />
-                  </StackPanel>
-                </Grid>
-              </DataTemplate>
-            </ListBox.ItemTemplate>
-          </ListBox>
-        </DockPanel>
-        <StackPanel Grid.Column="0" IsVisible="{Binding !IsNew}">
-          <TextBlock Classes="caption" Text="Source type" />
-          <TextBlock Text="{Binding SelectedPlugin.DisplayName, FallbackValue=''}" FontWeight="SemiBold" />
-          <TextBlock Classes="muted" Text="{Binding SelectedPlugin.Description, FallbackValue=''}" TextWrapping="Wrap" />
-        </StackPanel>
+    <!-- each column scrolls on its own: the type list inside its own ListBox, the form inside its own
+         ScrollViewer. One ScrollViewer around both laid the whole list out at its full height, so the dialog
+         scrolled as one and, given less height than it asked for (a tiling window manager), the form went blank -->
+    <Grid ColumnDefinitions="240,16,*">
+      <!-- (1) the plugin -->
+      <DockPanel Grid.Column="0" IsVisible="{Binding IsNew}">
+        <TextBlock DockPanel.Dock="Top" Classes="caption" Text="Source type" />
+        <!-- with hundreds of source types the list needs a filter: name, description or type id -->
+        <TextBox DockPanel.Dock="Top" Text="{Binding Filter}" PlaceholderText="Filter source types" Margin="0,0,0,6" AutomationProperties.Name="Filter source types" />
+        <!-- a plain StackPanel, not the default virtualizing one: the list is a handful of items, and the virtualizing
+             panel realizes only as many as fit the height it was first measured at. When a tiling window manager then
+             gives the dialog more height, the rest of the list stayed blank until something scrolled -->
+        <ListBox ItemsSource="{Binding VisiblePlugins}" SelectedItem="{Binding SelectedPlugin}" MinHeight="200">
+          <ListBox.ItemsPanel>
+            <ItemsPanelTemplate>
+              <StackPanel />
+            </ItemsPanelTemplate>
+          </ListBox.ItemsPanel>
+          <ListBox.ItemTemplate>
+            <DataTemplate x:DataType="vm:PluginChoiceViewModel">
+              <Grid ColumnDefinitions="Auto,*" Margin="0,2">
+                <Border Classes="badge" Classes.icon="{Binding IconKey, Converter={x:Static g:Converters.HasPluginIcon}}" Width="26" Height="26" Margin="0,0,8,0">
+                  <Panel>
+                    <TextBlock Text="{Binding Initial}" />
+                    <Image Source="{Binding IconKey, Converter={x:Static g:Converters.PluginIcon}}" />
+                  </Panel>
+                </Border>
+                <StackPanel Grid.Column="1">
+                  <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" />
+                  <TextBlock Classes="muted" Text="{Binding Description}" TextWrapping="Wrap" />
+                </StackPanel>
+              </Grid>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+      </DockPanel>
+      <StackPanel Grid.Column="0" IsVisible="{Binding !IsNew}">
+        <TextBlock Classes="caption" Text="Source type" />
+        <TextBlock Text="{Binding SelectedPlugin.DisplayName, FallbackValue=''}" FontWeight="SemiBold" />
+        <TextBlock Classes="muted" Text="{Binding SelectedPlugin.Description, FallbackValue=''}" TextWrapping="Wrap" />
+      </StackPanel>
 
-        <!-- (2) the primary setting (a site's address), name, path, flags, the rest of the form -->
-        <StackPanel Grid.Column="2">
+      <!-- (2) the primary setting (a site's address), name, path, flags, the rest of the form -->
+      <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto">
+        <StackPanel>
           <ContentControl Name="PrimaryField" Content="{Binding Form.PrimaryField, FallbackValue={x:Null}}" ContentTemplate="{StaticResource FieldTemplates}"
                           IsVisible="{Binding Form.PrimaryField, Converter={x:Static ObjectConverters.IsNotNull}, FallbackValue=False}" />
           <!-- the plugin's Detect (IDetectable): fills that setting, and the rest, from what it finds on this computer -->
@@ -89,7 +100,7 @@
             <views:SettingsFormView DataContext="{Binding Form}" />
           </Panel>
         </StackPanel>
-      </Grid>
-    </ScrollViewer>
+      </ScrollViewer>
+    </Grid>
   </DockPanel>
 </Window>
