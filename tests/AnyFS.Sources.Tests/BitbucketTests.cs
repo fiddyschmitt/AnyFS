@@ -170,7 +170,7 @@ public class BitbucketTests
         Assert.IsNull(BitbucketScope.From(address, out var problem));
         StringAssert.Contains(problem, "a repository's");
         Assert.AreEqual(12, BitbucketScope.NumberOfFolder("#12 Fix the build"));
-        Assert.IsNull(BitbucketScope.NumberOfFolder("pull-request.md"));
+        Assert.IsNull(BitbucketScope.NumberOfFolder("#12.md"), "a pull request's own file is not taken for its folder");
         Assert.AreEqual("ABC", BitbucketScope.KeyOfProjectFolder("Alpha (project) (ABC)"));
         Assert.IsNull(BitbucketScope.KeyOfProjectFolder("Alpha"));
     }
@@ -478,9 +478,9 @@ public class BitbucketTests
         await using var source = await StartAsync(fake, BitbucketSeed.Settings(fake, "/projects/ANYFS/repos/docs"));
         var names = await NamesAsync(source, "pull requests");
         CollectionAssert.AreEqual(new[] { "#2 Fix_ path _C__temp_a_b__ _fails_ _ sometimes", "#1 Add the guide" }, names, "newest first, names Windows takes");
-        CollectionAssert.AreEqual(new[] { "pull-request.md", "changes.diff" }, await NamesAsync(source, "pull requests/#1 Add the guide"));
+        CollectionAssert.AreEqual(new[] { "#1.md", "changes.diff" }, await NamesAsync(source, "pull requests/#1 Add the guide"));
 
-        var md = await TextAsync(source, "pull requests/#1 Add the guide/pull-request.md");
+        var md = await TextAsync(source, "pull requests/#1 Add the guide/#1.md");
         StringAssert.StartsWith(md, "# #1 Add the guide\n\n**State:** Open  \n**Author:** Test Er (tester)  \n**From:** feature/x (");
         StringAssert.Contains(md, "**To:** main (");
         StringAssert.Contains(md, "**Reviewers:** Someone Else (other) (approved)  \n");
@@ -498,11 +498,11 @@ public class BitbucketTests
         var diff = await TextAsync(source, "pull requests/#1 Add the guide/changes.diff");
         StringAssert.StartsWith(diff, "diff --git a/feature.txt b/feature.txt\n");
 
-        var merged = await TextAsync(source, "pull requests/" + names[0] + "/pull-request.md");
+        var merged = await TextAsync(source, "pull requests/" + names[0] + "/#2.md");
         StringAssert.StartsWith(merged, "# #2 Fix: path \"C:\\temp\\a*b?\" <fails> | sometimes\n\n**State:** Merged  \n");
         StringAssert.Contains(merged, "**Merged:** ");
         StringAssert.Contains(merged, ": merged\n");
-        CollectionAssert.AreEqual(new[] { "pull-request.md" }, await NamesAsync(source, "pull requests/" + names[0]), "no diff where it has none");
+        CollectionAssert.AreEqual(new[] { "#2.md" }, await NamesAsync(source, "pull requests/" + names[0]), "no diff where it has none");
     }
 
     [TestMethod]
@@ -514,7 +514,7 @@ public class BitbucketTests
         await using var source = await StartAsync(fake, settings);
         CollectionAssert.AreEqual(new[] { "#1 Add the guide" }, await NamesAsync(source, "pull requests"));
         Assert.IsNull(await source.StatAsync("pull requests/#2 Fix_ path _C__temp_a_b__ _fails_ _ sometimes", CancellationToken.None));
-        await Assert.ThrowsExactlyAsync<VfsException>(() => source.OpenAsync("pull requests/#2 Fix_ path _C__temp_a_b__ _fails_ _ sometimes/pull-request.md", VfsOpenMode.Read, CancellationToken.None));
+        await Assert.ThrowsExactlyAsync<VfsException>(() => source.OpenAsync("pull requests/#2 Fix_ path _C__temp_a_b__ _fails_ _ sometimes/#2.md", VfsOpenMode.Read, CancellationToken.None));
     }
 
     [TestMethod]
@@ -530,7 +530,7 @@ public class BitbucketTests
         fake.RepositoryAt("ANYFS", "docs").PullRequests[0].Title = "Add the guide, revised";
         await Task.Delay(1200);
         CollectionAssert.Contains(await NamesAsync(source, "pull requests"), "#1 Add the guide");
-        StringAssert.StartsWith(await TextAsync(source, "pull requests/#1 Add the guide/pull-request.md"), "# #1 Add the guide, revised\n");
+        StringAssert.StartsWith(await TextAsync(source, "pull requests/#1 Add the guide/#1.md"), "# #1 Add the guide, revised\n");
         Assert.AreEqual(1, fake.Requests.Count(r => r.EndsWith("/pull-requests/1", StringComparison.Ordinal)), "read alone, by its number");
         Assert.IsNull(await source.StatAsync("pull requests/#7 Nothing", CancellationToken.None));
     }
@@ -557,7 +557,7 @@ public class BitbucketTests
         // every folder the walk went into answers from what it kept: a file's bytes are the one thing asked for
         var asked = fake.Requests.Count;
         Assert.AreEqual("on feature/x\n", await TextAsync(source, Docs + "/tags/release/2.0/feature.txt"));
-        CollectionAssert.AreEqual(new[] { "pull-request.md", "changes.diff" }, await NamesAsync(source, Docs + "/pull requests/#1 Add the guide"));
+        CollectionAssert.AreEqual(new[] { "#1.md", "changes.diff" }, await NamesAsync(source, Docs + "/pull requests/#1 Add the guide"));
         Assert.AreEqual(asked + 1, fake.Requests.Count, ListEverything.Since(fake.Requests, asked));
     }
 

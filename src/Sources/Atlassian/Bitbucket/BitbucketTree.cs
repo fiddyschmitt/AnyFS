@@ -300,7 +300,7 @@ internal sealed class BbPullRequestsFolder(BbRepository repository) : BbFolder(B
     }
 }
 
-/// <summary>A pull request: its <c>pull-request.md</c> (fields, description and comments) and its <c>changes.diff</c>.</summary>
+/// <summary>A pull request: its own file, <c>#12.md</c> (fields, description and comments), and its <c>changes.diff</c>.</summary>
 internal sealed class BbPullRequestFolder(BbRepository repository, BbPullRequest request) : BbFolder(BitbucketDocuments.FolderName(request.Id, request.Title), request.Updated, request.Created)
 {
     public BbPullRequest Request { get; } = request;

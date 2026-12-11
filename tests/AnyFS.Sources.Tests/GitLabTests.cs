@@ -1571,7 +1571,7 @@ public class GitLabSourceTests
         Assert.AreEqual(GitLabSeed.Large.Length, (await source.StatAsync("tools/app/files/e2e/large.bin", CancellationToken.None))!.Length, "the LFS object's size");
         CollectionAssert.AreEquivalent(new[] { "home.md", "guides", "notes.asciidoc", "Ünïcödé-résumé.md" }, (await ListAsync(source, "docs/wiki")).Select(e => e.Name).ToArray());
         Assert.AreEqual(4, (await ListAsync(source, "docs/issues")).Count);
-        CollectionAssert.AreEqual(new[] { "issue.md", "attachments" }, (await ListAsync(source, "docs/issues/#1 Install fails on Debian")).Select(e => e.Name).ToArray());
+        CollectionAssert.AreEqual(new[] { "#1.md", "attachments" }, (await ListAsync(source, "docs/issues/#1 Install fails on Debian")).Select(e => e.Name).ToArray());
         Assert.AreEqual(asked, fake.Requests.Count, "nothing asked");
 
         // a tag's repository too, walked with the rest (until 6-Nov-2026 left out, and listed when opened)
@@ -1976,6 +1976,9 @@ public class GitLabTicketTests
         return buffer;
     }
 
+    /// <summary>An issue's own file in its folder, named by the number the folder's name starts with: <c>#12.md</c>.</summary>
+    private static string OwnFile(string ticketFolder) => ticketFolder[..ticketFolder.IndexOf(' ', StringComparison.Ordinal)] + ".md";
+
     [TestMethod]
     public async Task AnIssueRetitledSinceItsFolderWasListedStillOpensByItsNumber()
     {
@@ -1989,8 +1992,8 @@ public class GitLabTicketTests
         issue.Updated = DateTimeOffset.UtcNow;
         await Task.Delay(TimeSpan.FromSeconds(1.2));
         CollectionAssert.Contains((await ListAsync(source, "issues")).Select(e => e.Name).ToList(), "#1 Install fails on Debian");
-        StringAssert.StartsWith(System.Text.Encoding.UTF8.GetString(await ReadAsync(source, First + "/issue.md")), "# #1 A new title");
-        await Assert.ThrowsExactlyAsync<VfsException>(() => source.OpenAsync("issues/#99 Nothing/issue.md", VfsOpenMode.Read, CancellationToken.None));
+        StringAssert.StartsWith(System.Text.Encoding.UTF8.GetString(await ReadAsync(source, First + "/#1.md")), "# #1 A new title");
+        await Assert.ThrowsExactlyAsync<VfsException>(() => source.OpenAsync("issues/#99 Nothing/#99.md", VfsOpenMode.Read, CancellationToken.None));
     }
 
     [TestMethod]
@@ -2002,7 +2005,7 @@ public class GitLabTicketTests
         var fake = GitLabSeed.Lab();
         await using var source = await StartAsync(fake, s => s.RefreshSeconds = 1);
         await source.WalkAsync(new SourceCounters(), full: true, CancellationToken.None);
-        var before = (await ListAsync(source, First)).Single(e => e.Name == "issue.md").Length;
+        var before = (await ListAsync(source, First)).Single(e => e.Name == "#1.md").Length;
 
         var docs = fake.ProjectAt("anyfs/docs");
         var now = DateTimeOffset.UtcNow;
@@ -2012,7 +2015,7 @@ public class GitLabTicketTests
         await Task.Delay(TimeSpan.FromSeconds(1.2));
 
         await source.WalkAsync(new SourceCounters(), full: false, CancellationToken.None);
-        Assert.IsTrue((await ListAsync(source, First)).Single(e => e.Name == "issue.md").Length > before, "the walk listed the issue again, with its new comment");
+        Assert.IsTrue((await ListAsync(source, First)).Single(e => e.Name == "#1.md").Length > before, "the walk listed the issue again, with its new comment");
     }
 
     [TestMethod]
@@ -2033,7 +2036,7 @@ public class GitLabTicketTests
         await using var source = await StartAsync(fake);
         var names = (await ListAsync(source, "issues")).Select(e => e.Name).ToList();
         Assert.AreEqual(docs.IssueList.Count, names.Count);
-        _ = await ReadAsync(source, $"issues/{names[0]}/issue.md");
+        _ = await ReadAsync(source, $"issues/{names[0]}/{OwnFile(names[0])}");
 
         var before = source.ListingsToFind;
         foreach (var name in names)
@@ -2047,7 +2050,7 @@ public class GitLabTicketTests
         Assert.AreEqual(before, source.ListingsToFind, "an issue's folder is found by its number, nothing listed");
         foreach (var name in names)
         {
-            StringAssert.StartsWith(System.Text.Encoding.UTF8.GetString(await ReadAsync(source, $"issues/{name}/issue.md")), "# #");
+            StringAssert.StartsWith(System.Text.Encoding.UTF8.GetString(await ReadAsync(source, $"issues/{name}/{OwnFile(name)}")), "# #");
         }
 
         Assert.AreEqual(before + names.Count, source.ListingsToFind, "each file's open lists its own issue's folder, and no other");
@@ -2084,8 +2087,8 @@ public class GitLabTicketTests
     {
         var fake = GitLabSeed.Lab();
         await using var source = await StartAsync(fake);
-        CollectionAssert.AreEqual(new[] { "issue.md", "attachments" }, (await ListAsync(source, First)).Select(e => e.Name).ToArray(), "the comments in issue.md, as Jira's are: no comments.md");
-        var issue = Encoding.UTF8.GetString(await ReadAsync(source, First + "/issue.md"));
+        CollectionAssert.AreEqual(new[] { "#1.md", "attachments" }, (await ListAsync(source, First)).Select(e => e.Name).ToArray(), "the comments in its own file, as Jira's are: no comments.md");
+        var issue = Encoding.UTF8.GetString(await ReadAsync(source, First + "/#1.md"));
         StringAssert.StartsWith(issue, "# #1 Install fails on Debian\n\n**State:** open  \n**Author:** Test Er (@tester)  \n**Assignees:** Test Er (@tester)  \n**Labels:** bug, install  \n**Milestone:** v1  \n");
         StringAssert.Contains(issue, $"**Web:** {fake.Server}/anyfs/docs/-/issues/1");
         StringAssert.Contains(issue, "[steps.txt](attachments/steps.txt)");
@@ -2097,7 +2100,7 @@ public class GitLabTicketTests
             + $"### Test Er (@tester), {GitLabDocuments.Date(GitLabSeed.Opened.AddHours(1))}\n\nIt works on Debian 12.\n\n"
             + $"### Test Er (@tester), {GitLabDocuments.Date(GitLabSeed.Opened.AddHours(2))}\n\nFixed in the next build.\n");
         Assert.IsFalse(issue.Contains("assigned to", StringComparison.Ordinal), "GitLab's own notes are left out");
-        Assert.AreEqual(Encoding.UTF8.GetByteCount(issue), (await source.StatAsync(First + "/issue.md", CancellationToken.None))!.Length, "the listing's size is the file's, comments and all");
+        Assert.AreEqual(Encoding.UTF8.GetByteCount(issue), (await source.StatAsync(First + "/#1.md", CancellationToken.None))!.Length, "the listing's size is the file's, comments and all");
         var attachments = await ListAsync(source, First + "/attachments");
         CollectionAssert.AreEqual(new[] { "steps.txt", "diagram.png", "data.bin" }, attachments.Select(e => e.Name).ToArray());
         Assert.AreEqual(GitLabSeed.Data.Length, attachments.Single(e => e.Name == "data.bin").Length);
@@ -2135,10 +2138,10 @@ public class GitLabTicketTests
     {
         var fake = GitLabSeed.Lab();
         await using var source = await StartAsync(fake);
-        var issue = Encoding.UTF8.GetString(await ReadAsync(source, "issues/#2 An old question/issue.md"));
+        var issue = Encoding.UTF8.GetString(await ReadAsync(source, "issues/#2 An old question/#2.md"));
         StringAssert.Contains(issue, "**State:** closed ");
         StringAssert.EndsWith(issue, "\n---\n\nAnswered long ago.\n", "no comments, no section for them, as Jira's");
-        CollectionAssert.AreEqual(new[] { "issue.md" }, (await ListAsync(source, "issues/#2 An old question")).Select(e => e.Name).ToArray(), "no attachments, no folder");
+        CollectionAssert.AreEqual(new[] { "#2.md" }, (await ListAsync(source, "issues/#2 An old question")).Select(e => e.Name).ToArray(), "no attachments, no folder");
     }
 
     [TestMethod]
@@ -2147,8 +2150,8 @@ public class GitLabTicketTests
         var fake = GitLabSeed.Lab();
         await using var source = await StartAsync(fake);
         const string mr = "merge requests/!1 Docs_ say more";
-        CollectionAssert.AreEqual(new[] { "merge_request.md", "changes.diff" }, (await ListAsync(source, mr)).Select(e => e.Name).ToArray());
-        var request = Encoding.UTF8.GetString(await ReadAsync(source, mr + "/merge_request.md"));
+        CollectionAssert.AreEqual(new[] { "!1.md", "changes.diff" }, (await ListAsync(source, mr)).Select(e => e.Name).ToArray());
+        var request = Encoding.UTF8.GetString(await ReadAsync(source, mr + "/!1.md"));
         StringAssert.Contains(request, "**Branches:** feature/docs into main");
         StringAssert.EndsWith(request, $"Adds a page and changes the README.\n\n## Comments\n\n### Test Er (@tester), {GitLabDocuments.Date(GitLabSeed.Opened.AddDays(1).AddHours(1))}\n\nLooks good to me.\n");
         var patch = Encoding.UTF8.GetString(await ReadAsync(source, mr + "/changes.diff"));
@@ -2216,7 +2219,7 @@ public class GitLabTicketTests
         int Alone(FakeGitLab.Project project) => fake.Requests.Count(r => r.Contains($"/projects/{project.Id}/issues/", StringComparison.Ordinal) && !r.Contains("/notes", StringComparison.Ordinal));
         async Task<string> IssueAsync(string project, int number)
         {
-            await using var file = await source.OpenAsync($"{project}/issues/#{number} Issue {number} of {project}/issue.md", VfsOpenMode.Read, CancellationToken.None);
+            await using var file = await source.OpenAsync($"{project}/issues/#{number} Issue {number} of {project}/#{number}.md", VfsOpenMode.Read, CancellationToken.None);
             var bytes = new byte[file.Length];
             await file.ReadFullyAsync(0, bytes, CancellationToken.None);
             return Encoding.UTF8.GetString(bytes);
@@ -2238,7 +2241,7 @@ public class GitLabTicketTests
         // a client going straight through them: the first by itself, and the fifty its neighbours are among in one request
         for (var number = 51; number <= 150; number++)
         {
-            Assert.AreEqual(1, (await ListAsync(source, $"a/issues/#{number} Issue {number} of a")).Count(e => e.Name == "issue.md"));
+            Assert.AreEqual(1, (await ListAsync(source, $"a/issues/#{number} Issue {number} of a")).Count(e => e.Name == $"#{number}.md"));
         }
 
         Assert.AreEqual((2, 2), (Alone(projects[0]), Together(projects[0])), "numbers 51 to 100 and 101 to 150, a request each, after the one that was the first");

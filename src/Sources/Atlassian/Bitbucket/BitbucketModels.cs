@@ -144,7 +144,7 @@ internal sealed record BbTreeEntry(string Name, string Kind, long Size, string? 
     public bool IsSubmodule => Kind.Equals("SUBMODULE", StringComparison.OrdinalIgnoreCase);
 }
 
-/// <summary>A pull request as its list and its call give it: what its folder's name and its <c>pull-request.md</c> show.</summary>
+/// <summary>A pull request as its list and its call give it: what its folder's name and its own file show.</summary>
 internal sealed record BbPullRequest(long Id, long Version, string Title, string? Description, string State, DateTimeOffset? Created, DateTimeOffset? Updated, DateTimeOffset? Closed,
     AtlassianUser? Author, string FromBranch, string FromCommit, string ToBranch, string ToCommit, IReadOnlyList<(AtlassianUser User, string Status)> Reviewers)
 {

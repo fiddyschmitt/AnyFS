@@ -22,10 +22,10 @@ public sealed class JiraSettings : IAtlassianSettings
     [Setting("Password", Secret = true, Order = 4, Group = "Sign-in")]
     public string? Password { get; set; }
 
-    [Setting("Comments", Order = 5, Hint = "Each issue's comments, oldest first, at the end of its issue.md.")]
+    [Setting("Comments", Order = 5, Hint = "Each issue's comments, oldest first, at the end of the issue's own file, such as ABC-123.md.")]
     public bool Comments { get; set; } = true;
 
-    [Setting("Attachments", Order = 6, Hint = "Each issue's attached files, in an attachments folder beside its issue.md; the description's images and links point at them.")]
+    [Setting("Attachments", Order = 6, Hint = "Each issue's attached files, in an attachments folder beside the issue's own file; the description's images and links point at them.")]
     public bool Attachments { get; set; } = true;
 
     [Setting("Browser", Advanced = true, Order = 7, Kind = SettingKind.FilePath,

@@ -111,6 +111,9 @@ public class AtlassianLiveTests
     private static async Task<string> FolderStartingAsync(ISource source, string path, string summary)
         => (await NamesAsync(source, path)).Single(n => n.EndsWith(" " + summary, StringComparison.Ordinal));
 
+    /// <summary>An issue's own file in its folder, named by the key the folder's name starts with: <c>ANYFS-1.md</c>.</summary>
+    private static string KeyFile(string issueFolder) => issueFolder[..issueFolder.IndexOf(' ', StringComparison.Ordinal)] + ".md";
+
     [TestMethod]
     [Timeout(300_000)]
     public async Task JiraShowsTheTestersProjectsAndNotTheHiddenOne()
@@ -130,8 +133,8 @@ public class AtlassianLiveTests
         using var context = new TestSourceContext();
         await using var source = await JiraAsync(context, "/projects/ANYFS");
         var story = await FolderStartingAsync(source, "", "List a project's issues");
-        CollectionAssert.AreEqual(new[] { "issue.md", "attachments" }, await NamesAsync(source, story));
-        var md = await TextAsync(source, story + "/issue.md");
+        CollectionAssert.AreEqual(new[] { KeyFile(story), "attachments" }, await NamesAsync(source, story));
+        var md = await TextAsync(source, story + "/" + KeyFile(story));
         StringAssert.Contains(md, "**Type:** Story");
         StringAssert.Contains(md, "**Labels:** listing, jira");
         StringAssert.Contains(md, "## What happens");
@@ -164,7 +167,7 @@ public class AtlassianLiveTests
         using var context = new TestSourceContext();
         await using var source = await JiraAsync(context, "/projects/OPS");
         var many = await FolderStartingAsync(source, "", "An issue with a hundred comments");
-        var md = await TextAsync(source, many + "/issue.md");
+        var md = await TextAsync(source, many + "/" + KeyFile(many));
         StringAssert.Contains(md, "Comment number 1.");
         StringAssert.Contains(md, "Comment number 100.");
     }

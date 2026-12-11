@@ -142,7 +142,7 @@ internal sealed class BmBranchesFolder(BmPlan plan) : BmFolder(BambooDocuments.B
     }
 }
 
-/// <summary>A build: <c>build.md</c> and a folder per job that ran in it (with "Logs" or "Artifacts").</summary>
+/// <summary>A build: its own file, <c>#12.md</c>, and a folder per job that ran in it (with "Logs" or "Artifacts").</summary>
 internal sealed class BmBuildFolder(BmPlan plan, BmResult result, string name) : BmFolder(name, result.Completed ?? result.Started, result.Started)
 {
     public BmResult Result { get; } = result;
@@ -150,10 +150,11 @@ internal sealed class BmBuildFolder(BmPlan plan, BmResult result, string name) :
     public override async Task<IReadOnlyList<BmNode>> ListAsync(BambooSource source, CancellationToken ct)
     {
         var build = await source.BuildAsync(plan, Result, ct).ConfigureAwait(false);
-        var children = new List<BmNode> { new BmText(BambooDocuments.BuildFile, BambooDocuments.Build(plan, build, source.Installation), Modified, Created) };
+        var file = BambooDocuments.BuildFileName(Result);
+        var children = new List<BmNode> { new BmText(file, BambooDocuments.Build(plan, build, source.Installation), Modified, Created) };
         if (source.Settings.Logs || source.Settings.Artifacts)
         {
-            var names = AtlassianNames.Unique(build.Jobs.Select(j => j.JobName).ToList(), [BambooDocuments.BuildFile]);
+            var names = AtlassianNames.Unique(build.Jobs.Select(j => j.JobName).ToList(), [file]);
             children.AddRange(build.Jobs.Select((j, i) => new BmJobFolder(j, names[i], j.Completed ?? j.Started ?? Modified)));
         }
 

@@ -263,23 +263,23 @@ public class BambooTests
     {
         var fake = BambooSeed.Lab();
         await using var source = await StartAsync(fake, BambooSeed.Settings(fake, "/browse/ANYFS-BUILD"));
-        CollectionAssert.AreEqual(new[] { "build.md", "Default Job", "Test" }, await NamesAsync(source, "#1 Successful"));
+        CollectionAssert.AreEqual(new[] { "#1.md", "Default Job", "Test" }, await NamesAsync(source, "#1 Successful"));
 
-        var md = await TextAsync(source, "#1 Successful/build.md");
+        var md = await TextAsync(source, "#1 Successful/#1.md");
         StringAssert.StartsWith(md, "# #1 Build the app\n\n**Key:** ANYFS-BUILD-1  \n**State:** Successful  \n**Reason:** Manual run by [Test Er](https://bamboo.fake.test/bamboo/browse/user/tester)  \n**Started:** ");
         StringAssert.Contains(md, "**Took:** 42 s  \n**Tests:** 10 passed, 1 skipped  \n**Web:** https://bamboo.fake.test/bamboo/browse/ANYFS-BUILD-1  \n\n---\n\n## Jobs\n\n| Job | State | Started | Took | Artifacts |\n|---|---|---|---|---|\n| Default Job | Successful | ");
         StringAssert.Contains(md, " | 42 s | Reports, Binary |\n| Test | Successful | ");
         StringAssert.Contains(md, "\n## Changes\n\n### Test Er, ");
         StringAssert.Contains(md, " (a1b2c3d4e5f)\n\nAdd the guide\n\nWith *detail*.\n\n- docs/guide.md\n- README.md\n\n## Jira issues\n\n- [ANYFS-12](https://jira.fake.test/jira/browse/ANYFS-12)\n");
 
-        var failed = await TextAsync(source, "#2 Failed/build.md");
+        var failed = await TextAsync(source, "#2 Failed/#2.md");
         StringAssert.Contains(failed, "**State:** Failed  \n**Reason:** Changes by [Someone Else](https://bamboo.fake.test/bamboo/browse/user/other)  \n");
         StringAssert.Contains(failed, "**Took:** 3 min 5 s  \n**Tests:** 8 passed, 2 failed  \n");
 
-        var building = await TextAsync(source, "#3 In progress/build.md");
+        var building = await TextAsync(source, "#3 In progress/#3.md");
         StringAssert.Contains(building, "**State:** In progress  \n");
         Assert.IsFalse(building.Contains("**Took:**", StringComparison.Ordinal), "not done yet");
-        CollectionAssert.AreEqual(new[] { "build.md", "Default Job" }, await NamesAsync(source, "#3 In progress"), "the job that has run");
+        CollectionAssert.AreEqual(new[] { "#3.md", "Default Job" }, await NamesAsync(source, "#3 In progress"), "the job that has run");
     }
 
     [TestMethod]
@@ -332,7 +332,7 @@ public class BambooTests
 
         // what the listing does not name is looked for as before, and a file made from Bamboo's data is made as before
         await Assert.ThrowsExactlyAsync<VfsException>(() => ReadAsync(second, "#1 Successful/Default Job/artifacts/Reports/css/none.css"));
-        StringAssert.Contains(await TextAsync(second, "#1 Successful/build.md"), "Successful");
+        StringAssert.Contains(await TextAsync(second, "#1 Successful/#1.md"), "Successful");
     }
 
     [TestMethod]
@@ -838,7 +838,7 @@ public class BambooTests
         neither.Logs = false;
         neither.Artifacts = false;
         await using var bare = await StartAsync(fake, neither);
-        CollectionAssert.AreEqual(new[] { "build.md" }, await NamesAsync(bare, "#1 Successful"));
+        CollectionAssert.AreEqual(new[] { "#1.md" }, await NamesAsync(bare, "#1 Successful"));
     }
 
     [TestMethod]
@@ -850,7 +850,7 @@ public class BambooTests
         await using var source = await StartAsync(fake, settings);
         CollectionAssert.AreEqual(new[] { "plan.md", "#3 In progress", "#2 Failed", "branches" }, await NamesAsync(source, ""));
         Assert.IsTrue(fake.Requests.Any(r => r.Contains("/result/ANYFS-BUILD?", StringComparison.Ordinal) && r.Contains("max-results=2", StringComparison.Ordinal)), "asked for two");
-        StringAssert.StartsWith(await TextAsync(source, "#1 Successful/build.md"), "# #1 Build the app\n", "an older build opens by its number all the same");
+        StringAssert.StartsWith(await TextAsync(source, "#1 Successful/#1.md"), "# #1 Build the app\n", "an older build opens by its number all the same");
     }
 
     [TestMethod]
@@ -869,7 +869,7 @@ public class BambooTests
         third.Completed = BambooSeed.Day.AddDays(2).AddSeconds(50);
         await Task.Delay(1200);
         CollectionAssert.Contains(await NamesAsync(source, ""), "#3 In progress");
-        StringAssert.Contains(await TextAsync(source, "#3 In progress/build.md"), "**State:** Successful  \n");
+        StringAssert.Contains(await TextAsync(source, "#3 In progress/#3.md"), "**State:** Successful  \n");
         Assert.IsNull(await source.StatAsync("#7 Nothing", CancellationToken.None));
 
         // the walk renames it
@@ -890,8 +890,8 @@ public class BambooTests
         await source.CountFilesAsync(CancellationToken.None);
         Assert.AreEqual(EnumerationState.Complete, source.Counters.State);
 
-        // Build the app: plan.md; #1 build.md, two logs, three files of Reports, app.exe; #2 build.md and two logs; #3 build.md and
-        // a log; the branch's plan.md, build.md and log. Docs: plan.md. Deploy: plan.md, build.md and a log.
+        // Build the app: plan.md; #1's #1.md, two logs, three files of Reports, app.exe; #2's #2.md and two logs; #3's #3.md and
+        // a log; the branch's plan.md, its build's file and log. Docs: plan.md. Deploy: plan.md, its build's file and a log.
         Assert.AreEqual(1 + 7 + 3 + 2 + 3 + 1 + 3, source.Counters.FilesKnown);
         var said = CountProgress(context);
         Assert.AreEqual("Counting files: listing the plans", said[0]);
@@ -945,7 +945,7 @@ public class BambooTests
         before = fake.Requests.Count;
         await source.WalkAsync(new SourceCounters(), full: false, CancellationToken.None);
         CollectionAssert.Contains(await NamesAsync(source, Plan), "#4 Successful");
-        CollectionAssert.AreEqual(new[] { "build.md", "Default Job" }, await NamesAsync(source, Plan + "/#4 Successful"));
+        CollectionAssert.AreEqual(new[] { "#4.md", "Default Job" }, await NamesAsync(source, Plan + "/#4 Successful"));
         var builds = fake.Requests.Skip(before).Where(r => Regex.IsMatch(r, @"/result/[A-Z0-9-]+-\d+\?")).ToList();
         Assert.AreEqual(1, builds.Count, string.Join("; ", builds));
         StringAssert.Contains(builds[0], "/result/ANYFS-BUILD-4?");
@@ -1016,7 +1016,7 @@ public class BambooTests
         Assert.AreEqual(times, asked, "nothing asked");
 
         await source.WalkAsync(new SourceCounters(), full: true, CancellationToken.None);
-        CollectionAssert.Contains(await NamesAsync(source, "#1 Successful"), "build.md");
+        CollectionAssert.Contains(await NamesAsync(source, "#1 Successful"), "#1.md");
     }
 
     // --- the settings and the Test button -------------------------------------------------------------------------------

@@ -28,6 +28,9 @@ internal static class GitLabNames
     /// <summary>A merge request's folder: <c>!7 Docs_ say more</c>.</summary>
     public static string MergeRequest(long iid, string title) => Safe($"!{iid} {Title(title)}");
 
+    /// <summary>An issue's or merge request's own file in its folder, named by its number: <c>#12.md</c>, <c>!7.md</c>.</summary>
+    public static string TicketFile(long iid, bool mergeRequest) => Safe($"{(mergeRequest ? '!' : '#')}{iid}.md");
+
     /// <summary>A title for a folder name: one line, its spaces collapsed, cut on a character boundary.</summary>
     public static string Title(string title) => SafeNames.Title(title, MaxTitle);
 }

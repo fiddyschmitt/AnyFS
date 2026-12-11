@@ -128,7 +128,7 @@ internal sealed class JiraIssueStub(JiraIssueHead head) : JiFolder(JiraDocuments
     }
 }
 
-/// <summary>An issue: its <c>issue.md</c> and, where it has attachments and they are shown, its <c>attachments</c> folder.</summary>
+/// <summary>An issue: its own file, <c>ABC-123.md</c>, and, where it has attachments and they are shown, its <c>attachments</c> folder.</summary>
 internal sealed class JiraIssueFolder(JiraIssue issue) : JiFolder(JiraDocuments.FolderName(issue.Key, issue.Summary), issue.Updated, issue.Created)
 {
     public JiraIssue Issue { get; } = issue;

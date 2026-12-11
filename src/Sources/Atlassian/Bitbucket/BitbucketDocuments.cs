@@ -3,23 +3,28 @@ using System.Text;
 namespace AnyFS.Sources.Atlassian.Bitbucket;
 
 /// <summary>
-/// The files a Bitbucket source makes (spec 7.11): a pull request's <c>pull-request.md</c> — its number and title, a block
-/// of <c>**Label:** value</c> lines, a rule, the description as written (Bitbucket's descriptions are Markdown already),
-/// then what happened to it, oldest first: the comments with their replies, the approvals, the merge or the decline — and
-/// its <c>changes.diff</c>, the diff as Bitbucket gives it.
+/// The files a Bitbucket source makes (spec 7.11): a pull request's own file, named by its number (<c>#12.md</c>) — its
+/// number and title, a block of <c>**Label:** value</c> lines, a rule, the description as written (Bitbucket's
+/// descriptions are Markdown already), then what happened to it, oldest first: the comments with their replies, the
+/// approvals, the merge or the decline — and its <c>changes.diff</c>, the diff as Bitbucket gives it.
 /// </summary>
 internal static class BitbucketDocuments
 {
-    /// <summary>Bumped when what the files hold, or how the tree's folders are named, changes (the listings a run before saved are not read back).</summary>
-    public const int Format = 1;
+    /// <summary>
+    /// Bumped when what the files hold, or how the tree's folders are named, changes (the listings a run before saved are
+    /// not read back). 2 since 11-Dec-2026: a pull request's file is named by its number, where it was <c>pull-request.md</c>.
+    /// </summary>
+    public const int Format = 2;
 
-    public const string PullRequestFile = "pull-request.md";
     public const string DiffFile = "changes.diff";
 
     /// <summary>A pull request's folder name: <c>#12 Fix the build</c>.</summary>
     public static string FolderName(long id, string title) => AtlassianNames.Safe($"#{id} {AtlassianNames.Title(title)}".Trim());
 
-    /// <summary>The pull request's <c>pull-request.md</c>.</summary>
+    /// <summary>A pull request's own file in its folder, named by its number: <c>#12.md</c>.</summary>
+    public static string PullRequestFileName(long id) => AtlassianNames.Safe($"#{id}.md");
+
+    /// <summary>The pull request's own file, <c>#12.md</c>.</summary>
     /// <param name="activities">What happened to it, oldest first; null leaves the comments out (the Comments setting off).</param>
     public static byte[] PullRequest(BbRepository repository, BbPullRequest pr, IReadOnlyList<BbActivity>? activities, Uri installation)
     {

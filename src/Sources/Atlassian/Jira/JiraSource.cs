@@ -11,11 +11,11 @@ namespace AnyFS.Sources.Atlassian.Jira;
 
 /// <summary>
 /// A Jira server, project, saved filter, board or query (type <c>jira</c>, spec 7.10), read-only: a folder per project, a
-/// folder per issue with its <c>issue.md</c> (fields, description and comments as Markdown) and its attachments. Names are
-/// compared in either case, as Windows does. Folder listings are kept (the SDK's <see cref="KeptListings"/>), and a change
-/// shows when a walk comes to it: the walks go through the folders opened, or with "Count files on start" through the whole
-/// tree, a project's issues in bulk; a project whose newest change and issue count have not moved is kept as it was. A folder
-/// whose listing failed stays so until the next walk.
+/// folder per issue with its own file named by its key, <c>ABC-123.md</c> (fields, description and comments as Markdown),
+/// and its attachments. Names are compared in either case, as Windows does. Folder listings are kept (the SDK's
+/// <see cref="KeptListings"/>), and a change shows when a walk comes to it: the walks go through the folders opened, or
+/// with "Count files on start" through the whole tree, a project's issues in bulk; a project whose newest change and issue
+/// count have not moved is kept as it was. A folder whose listing failed stays so until the next walk.
 /// </summary>
 public sealed class JiraSource : SourceBase, ICountable
 {
@@ -385,14 +385,14 @@ public sealed class JiraSource : SourceBase, ICountable
     /// <summary>What an issue is kept under: its key in capitals, as a path may give it in either case.</summary>
     private static string IssueKey(string key) => "issue:" + key.ToUpperInvariant();
 
-    /// <summary>An issue folder's children: its <c>issue.md</c> and, where it has attachments and they are shown, its <c>attachments</c>.</summary>
+    /// <summary>An issue folder's children: its own file, <c>ABC-123.md</c>, and, where it has attachments and they are shown, its <c>attachments</c>.</summary>
     internal async Task<IReadOnlyList<JiNode>> IssueChildrenAsync(JiraIssue issue, CancellationToken ct)
     {
         var comments = _settings.Comments ? await CommentsAsync(issue, ct).ConfigureAwait(false) : null;
         var showAttachments = _settings.Attachments && issue.Attachments.Count > 0;
         var names = showAttachments ? JiraDocuments.AttachmentNames(issue) : null;
         var markdown = JiraDocuments.Issue(issue, comments, names, Installation);
-        var children = new List<JiNode> { new JiText(JiraDocuments.IssueFile, markdown, issue.Updated, issue.Created) };
+        var children = new List<JiNode> { new JiText(JiraDocuments.IssueFileName(issue.Key), markdown, issue.Updated, issue.Created) };
         if (showAttachments)
         {
             children.Add(new JiraAttachmentsFolder(issue));

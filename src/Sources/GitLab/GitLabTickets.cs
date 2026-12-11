@@ -48,9 +48,9 @@ internal sealed class TicketsFolder(GlProject project, bool mergeRequests, strin
 }
 
 /// <summary>
-/// One issue or merge request: <c>issue.md</c> or <c>merge_request.md</c> (what GitLab says of it, its description, then
-/// its comments, as Jira's <c>issue.md</c> ends with its own), a merge request's <c>changes.diff</c>, and
-/// <c>attachments</c>: the files its text and comments link to, which the Markdown links point at.
+/// One issue or merge request: its own file, named by its number, <c>#12.md</c> or <c>!7.md</c> (what GitLab says of it,
+/// its description, then its comments, as a Jira issue's file ends with its own), a merge request's <c>changes.diff</c>,
+/// and <c>attachments</c>: the files its text and comments link to, which the Markdown links point at.
 /// </summary>
 internal sealed class TicketFolder(GlProject project, GlTicket ticket, bool mergeRequest, string name) : GlFolder(name, ticket.Updated, ticket.Created)
 {
@@ -72,7 +72,7 @@ internal sealed class TicketFolder(GlProject project, GlTicket ticket, bool merg
         var byUpload = uploads.Select((u, i) => (u, names[i])).ToDictionary(p => p.u, p => p.Item2);
         var children = new List<GlNode>
         {
-            new TextFile(mergeRequest ? "merge_request.md" : "issue.md", GitLabDocuments.Ticket(whole, mergeRequest, notes, byUpload), Ticket.Updated, Ticket.Created),
+            new TextFile(GitLabNames.TicketFile(Ticket.Iid, mergeRequest), GitLabDocuments.Ticket(whole, mergeRequest, notes, byUpload), Ticket.Updated, Ticket.Created),
         };
         if (mergeRequest)
         {

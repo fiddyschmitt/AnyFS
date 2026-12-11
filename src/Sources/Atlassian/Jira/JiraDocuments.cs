@@ -7,8 +7,8 @@ using AnyFS.Sources.Common;
 namespace AnyFS.Sources.Atlassian.Jira;
 
 /// <summary>
-/// The files a Jira source makes (spec 7.10): an issue's <c>issue.md</c> — its key and summary, a block of
-/// <c>**Label:** value</c> lines (every field with a value, the custom ones under their own names), a rule, the
+/// The files a Jira source makes (spec 7.10): an issue's own file, named by its key (<c>ABC-123.md</c>) — its key and
+/// summary, a block of <c>**Label:** value</c> lines (every field with a value, the custom ones under their own names), a rule, the
 /// description, then the comments, oldest first — and a project's <c>project.md</c>. The text fields come as Jira renders
 /// them (HTML, its wiki markup turned out) and are converted to Markdown, their links to the issue's attachments pointing
 /// at the <c>attachments</c> folder beside the file.
@@ -17,11 +17,11 @@ internal static partial class JiraDocuments
 {
     /// <summary>
     /// Bumped when what the files hold, or how the tree's folders are named, changes: the sizes in the listings a run
-    /// before saved would no longer be the files', so they are not read back.
+    /// before saved would no longer be the files', so they are not read back. 2 since 11-Dec-2026: an issue's file is
+    /// named by its key, where it was <c>issue.md</c>.
     /// </summary>
-    public const int Format = 1;
+    public const int Format = 2;
 
-    public const string IssueFile = "issue.md";
     public const string ProjectFile = "project.md";
     public const string AttachmentsFolder = "attachments";
 
@@ -39,6 +39,9 @@ internal static partial class JiraDocuments
     /// <summary>The issue's folder name: <c>ABC-123 Install fails on Debian</c>.</summary>
     public static string FolderName(string key, string summary) => AtlassianNames.Safe($"{key} {AtlassianNames.Title(summary)}".Trim());
 
+    /// <summary>The issue's own file in its folder, named by its key: <c>ABC-123.md</c>.</summary>
+    public static string IssueFileName(string key) => AtlassianNames.Safe(key + ".md");
+
     /// <summary>The issue's attachments' names in its <c>attachments</c> folder, by attachment id: a name taken twice numbered by age.</summary>
     public static IReadOnlyDictionary<string, string> AttachmentNames(JiraIssue issue)
     {
@@ -46,7 +49,7 @@ internal static partial class JiraDocuments
         return issue.Attachments.Select((a, i) => (a.Id, Name: names[i])).ToDictionary(x => x.Id, x => x.Name, StringComparer.Ordinal);
     }
 
-    /// <summary>The issue's <c>issue.md</c>.</summary>
+    /// <summary>The issue's own file, <c>ABC-123.md</c>.</summary>
     /// <param name="comments">The comments to end with, oldest first; null leaves them out (the Comments setting off).</param>
     /// <param name="attachments">The attachments' names in the folder beside the file, by id; null where it is not shown, and the links point at Jira.</param>
     public static byte[] Issue(JiraIssue issue, IReadOnlyList<JiraComment>? comments, IReadOnlyDictionary<string, string>? attachments, Uri installation)

@@ -448,11 +448,11 @@ public sealed class BitbucketSource : SourceBase, ICountable
         return box.Value;
     }
 
-    /// <summary>A pull request folder's children: its <c>pull-request.md</c> and, where it has changes, its <c>changes.diff</c>.</summary>
+    /// <summary>A pull request folder's children: its own file, <c>#12.md</c>, and, where it has changes, its <c>changes.diff</c>.</summary>
     internal async Task<IReadOnlyList<BbNode>> PullRequestChildrenAsync(BbRepository repository, BbPullRequest pr, CancellationToken ct)
     {
         var activities = await ActivitiesAsync(repository, pr, ct).ConfigureAwait(false);
-        var children = new List<BbNode> { new BbText(BitbucketDocuments.PullRequestFile, BitbucketDocuments.PullRequest(repository, pr, activities, Installation), pr.Updated, pr.Created) };
+        var children = new List<BbNode> { new BbText(BitbucketDocuments.PullRequestFileName(pr.Id),BitbucketDocuments.PullRequest(repository, pr, activities, Installation), pr.Updated, pr.Created) };
         var diff = await DiffAsync(repository, pr, ct).ConfigureAwait(false);
         if (diff.Length > 0)
         {

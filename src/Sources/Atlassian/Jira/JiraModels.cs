@@ -194,7 +194,7 @@ internal sealed record JiraComment(string Id, AtlassianUser? Author, DateTimeOff
 
 /// <summary>
 /// An issue as a search or the issue call gives it with every field, Jira's rendering of its text fields
-/// (<c>renderedFields</c>) and the fields' names (<c>names</c>): what its folder and its issue.md show. The JSON is
+/// (<c>renderedFields</c>) and the fields' names (<c>names</c>): what its folder and its file show. The JSON is
 /// kept (cloned, so it outlives the response) for the document to read.
 /// </summary>
 internal sealed class JiraIssue

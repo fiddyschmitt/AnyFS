@@ -83,7 +83,7 @@ internal sealed record GlUpload(string Secret, string FileName)
 /// <summary>
 /// The files the source makes from GitLab's data (spec 7.8), as Outlook makes a message's (7.7): a title, a block of
 /// <c>**Label:** value</c> lines, a rule, then the text as GitLab keeps it, and for an issue or a merge request its
-/// comments after it, oldest first, as Jira's <c>issue.md</c> ends with its own; the attachments' links point at the
+/// comments after it, oldest first, as a Jira issue's file ends with its own; the attachments' links point at the
 /// folder's <c>attachments</c> beside it. UTF-8 without a byte order mark.
 /// </summary>
 internal static partial class GitLabDocuments
@@ -91,9 +91,10 @@ internal static partial class GitLabDocuments
     /// <summary>
     /// Bumped when what the files made here hold, or what the tree's folders are named, changes: the sizes in the listings
     /// a run before saved would no longer be the files', so they are not read back. 2 since 19-Nov-2026: an issue's and a
-    /// merge request's comments at the end of its own file, with no <c>comments.md</c> beside it.
+    /// merge request's comments at the end of its own file, with no <c>comments.md</c> beside it. 3 since 11-Dec-2026:
+    /// that file named by its number (<c>#12.md</c>, <c>!7.md</c>), where it was <c>issue.md</c> or <c>merge_request.md</c>.
     /// </summary>
-    public const int Format = 2;
+    public const int Format = 3;
 
     [GeneratedRegex(@"(?<![\w/])/uploads/(?<secret>[0-9a-f]{32})/(?<name>[^)\s""'\]>]+)", RegexOptions.CultureInvariant)]
     private static partial Regex ProjectUpload();
@@ -113,7 +114,7 @@ internal static partial class GitLabDocuments
 
     /// <summary>
     /// An issue's or merge request's own file: its title, what GitLab says of it, its description, then its comments under
-    /// <c>## Comments</c>, oldest first, each under its author and time, as Jira's <c>issue.md</c> ends; GitLab's own notes
+    /// <c>## Comments</c>, oldest first, each under its author and time, as a Jira issue's file ends; GitLab's own notes
     /// ("assigned to @x") are left out, and with no comment left there is no such section.
     /// </summary>
     public static byte[] Ticket(GlTicket t, bool mergeRequest, IReadOnlyList<GlNote> notes, IReadOnlyDictionary<GlUpload, string> attachments)

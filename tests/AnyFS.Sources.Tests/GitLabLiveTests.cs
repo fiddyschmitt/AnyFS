@@ -252,10 +252,10 @@ public class GitLabLiveTests
         CollectionAssert.AreEqual(new[] { "#1 Install fails on Debian", "#2 An old question", "#3 Ünïcödé — résumé ✓ 日本語", "#4 Paths_ a_b _ c _ _ _q_ _x_ _p_" },
             (await ListAsync(source, "issues")).Select(e => e.Name).ToArray());
         const string first = "issues/#1 Install fails on Debian";
-        var issue = Encoding.UTF8.GetString(await ReadAsync(source, first + "/issue.md"));
+        var issue = Encoding.UTF8.GetString(await ReadAsync(source, first + "/#1.md"));
         StringAssert.Contains(issue, "**Labels:** bug, install");
         StringAssert.Contains(issue, "(attachments/steps.txt)");
-        StringAssert.Contains(issue, "\n## Comments\n", "the comments at the end of issue.md, as Jira's are");
+        StringAssert.Contains(issue, "\n## Comments\n", "the comments at the end of the issue's own file, as Jira's are");
         StringAssert.Contains(issue, "Fixed in the next build.");
         Assert.IsFalse(issue.Contains("assigned to", StringComparison.Ordinal));
         CollectionAssert.DoesNotContain((await ListAsync(source, first)).Select(e => e.Name).ToList(), "comments.md");

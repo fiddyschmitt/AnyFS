@@ -490,8 +490,8 @@ public class JiraTests
     {
         var fake = JiraSeed.Lab();
         await using var source = await StartAsync(fake, JiraSeed.Settings(fake, "/projects/ANYFS"));
-        CollectionAssert.AreEqual(new[] { "issue.md", "attachments" }, await NamesAsync(source, "ANYFS-1 List a project's issues"));
-        var md = await TextAsync(source, "ANYFS-1 List a project's issues/issue.md");
+        CollectionAssert.AreEqual(new[] { "ANYFS-1.md", "attachments" }, await NamesAsync(source, "ANYFS-1 List a project's issues"));
+        var md = await TextAsync(source, "ANYFS-1 List a project's issues/ANYFS-1.md");
         StringAssert.StartsWith(md, "# ANYFS-1 List a project's issues\n\n**Type:** Story  \n**Status:** In Progress  \n**Resolution:** Unresolved  \n**Priority:** High  \n");
         StringAssert.Contains(md, "**Assignee:** Test Er (tester)  \n");
         StringAssert.Contains(md, "**Labels:** listing, jira  \n");
@@ -516,7 +516,7 @@ public class JiraTests
         StringAssert.Contains(md, "### Someone Else (other), ");
         Assert.IsTrue(md.IndexOf("The first", StringComparison.Ordinal) < md.IndexOf("A second", StringComparison.Ordinal), "oldest first");
         Assert.IsFalse(md.Contains('\r'), "\\n line ends");
-        Assert.AreEqual((await source.StatAsync("ANYFS-1 List a project's issues/issue.md", CancellationToken.None))!.Length, Encoding.UTF8.GetByteCount(md));
+        Assert.AreEqual((await source.StatAsync("ANYFS-1 List a project's issues/ANYFS-1.md", CancellationToken.None))!.Length, Encoding.UTF8.GetByteCount(md));
     }
 
     [TestMethod]
@@ -527,8 +527,8 @@ public class JiraTests
         settings.Comments = false;
         settings.Attachments = false;
         await using var source = await StartAsync(fake, settings);
-        CollectionAssert.AreEqual(new[] { "issue.md" }, await NamesAsync(source, "ANYFS-1 List a project's issues"));
-        var md = await TextAsync(source, "ANYFS-1 List a project's issues/issue.md");
+        CollectionAssert.AreEqual(new[] { "ANYFS-1.md" }, await NamesAsync(source, "ANYFS-1 List a project's issues"));
+        var md = await TextAsync(source, "ANYFS-1 List a project's issues/ANYFS-1.md");
         Assert.IsFalse(md.Contains("## Comments", StringComparison.Ordinal));
         StringAssert.Contains(md, "/jira/secure/attachment/", "without the attachments folder the image points at Jira");
     }
@@ -552,7 +552,7 @@ public class JiraTests
         var fake = JiraSeed.Lab();
         await using var source = await StartAsync(fake, JiraSeed.Settings(fake, "/projects/BULK"));
         var searches = fake.Count("/rest/api/2/search");
-        StringAssert.StartsWith(await TextAsync(source, "BULK-101 Bulk issue 101/issue.md"), "# BULK-101 Bulk issue 101\n");
+        StringAssert.StartsWith(await TextAsync(source, "BULK-101 Bulk issue 101/BULK-101.md"), "# BULK-101 Bulk issue 101\n");
         Assert.AreEqual(searches, fake.Count("/rest/api/2/search"), "one issue, no search");
         Assert.AreEqual(1, fake.Count("GET /jira/rest/api/2/issue/"), "read alone");
 
@@ -560,7 +560,7 @@ public class JiraTests
         // as the server answers quickly (a slow machine leaving a gap between two opens costs another two alone)
         for (var n = 102; n <= 150; n++)
         {
-            StringAssert.StartsWith(await TextAsync(source, $"BULK-{n} Bulk issue {n}/issue.md"), $"# BULK-{n} Bulk issue {n}\n");
+            StringAssert.StartsWith(await TextAsync(source, $"BULK-{n} Bulk issue {n}/BULK-{n}.md"), $"# BULK-{n} Bulk issue {n}\n");
         }
 
         Assert.IsTrue(fake.Count("/rest/api/2/search") - searches <= 10, "fifty issues, a few searches");
@@ -595,12 +595,12 @@ public class JiraTests
         var alone = fake.Count("GET /jira/rest/api/2/issue/");
 
         // and someone waiting for one issue waits for no others
-        StringAssert.StartsWith(await TextAsync(source, "BULK-190 Bulk issue 190/issue.md"), "# BULK-190");
+        StringAssert.StartsWith(await TextAsync(source, "BULK-190 Bulk issue 190/BULK-190.md"), "# BULK-190");
         Assert.AreEqual(searches, fake.Count("/rest/api/2/search"), "no read of several");
         Assert.AreEqual(alone + 1, fake.Count("GET /jira/rest/api/2/issue/"), "its own");
 
         // a stat that has to list the folder of its file, as a program does that opens a file by its path
-        Assert.IsNotNull(await source.StatAsync("BULK-180 Bulk issue 180/issue.md", CancellationToken.None));
+        Assert.IsNotNull(await source.StatAsync("BULK-180 Bulk issue 180/BULK-180.md", CancellationToken.None));
         Assert.AreEqual(searches, fake.Count("/rest/api/2/search"), "no read of several");
         Assert.AreEqual(alone + 2, fake.Count("GET /jira/rest/api/2/issue/"), "its own");
     }
@@ -628,10 +628,10 @@ public class JiraTests
             // the third of a run brings those around it, and neither it nor someone opening an issue elsewhere waits for them
             for (var n = 101; n <= 103; n++)
             {
-                StringAssert.StartsWith(await TextAsync(source, $"BULK-{n} Bulk issue {n}/issue.md").WaitAsync(TimeSpan.FromSeconds(20)), $"# BULK-{n}");
+                StringAssert.StartsWith(await TextAsync(source, $"BULK-{n} Bulk issue {n}/BULK-{n}.md").WaitAsync(TimeSpan.FromSeconds(20)), $"# BULK-{n}");
             }
 
-            StringAssert.StartsWith(await TextAsync(source, "BULK-190 Bulk issue 190/issue.md").WaitAsync(TimeSpan.FromSeconds(20)), "# BULK-190");
+            StringAssert.StartsWith(await TextAsync(source, "BULK-190 Bulk issue 190/BULK-190.md").WaitAsync(TimeSpan.FromSeconds(20)), "# BULK-190");
         }
         finally
         {
@@ -645,21 +645,21 @@ public class JiraTests
     {
         var fake = JiraSeed.Lab();
         await using var source = await StartAsync(fake, JiraSeed.Settings(fake, "/projects/BULK"));
-        await TextAsync(source, "BULK-101 Bulk issue 101/issue.md");
+        await TextAsync(source, "BULK-101 Bulk issue 101/BULK-101.md");
 
         // a server too slow for several at once: a search that fails as one that does not answer does
         fake.Fault = r => r.Url.AbsolutePath.EndsWith("/search", StringComparison.Ordinal) ? FakeAtlassian.Response.Html("<html>busy</html>") : null;
         var before = fake.Count("/rest/api/2/search");
         for (var n = 102; n <= 108; n++)
         {
-            StringAssert.StartsWith(await TextAsync(source, $"BULK-{n} Bulk issue {n}/issue.md"), $"# BULK-{n}", "read alone instead");
+            StringAssert.StartsWith(await TextAsync(source, $"BULK-{n} Bulk issue {n}/BULK-{n}.md"), $"# BULK-{n}", "read alone instead");
         }
 
         var tries = fake.Count("/rest/api/2/search") - before;
         Assert.IsTrue(tries is >= 1 and <= 3, $"{tries} tries, as a client goes through the files; not one for every issue");
         fake.Fault = null;
         var searches = fake.Count("/rest/api/2/search");
-        StringAssert.StartsWith(await TextAsync(source, "BULK-109 Bulk issue 109/issue.md"), "# BULK-109");
+        StringAssert.StartsWith(await TextAsync(source, "BULK-109 Bulk issue 109/BULK-109.md"), "# BULK-109");
         Assert.AreEqual(searches, fake.Count("/rest/api/2/search"), "alone for a while");
     }
 
@@ -722,7 +722,7 @@ public class JiraTests
 
         // the walk lists it again, and it comes back
         await source.WalkAsync(new SourceCounters(), full: true, CancellationToken.None);
-        CollectionAssert.Contains(await NamesAsync(source, issue), "issue.md");
+        CollectionAssert.Contains(await NamesAsync(source, issue), "ANYFS-1.md");
     }
 
     [TestMethod]
@@ -744,7 +744,7 @@ public class JiraTests
         var other = (await NamesAsync(source, "")).Single(n => n.StartsWith("ANYFS-2 ", StringComparison.Ordinal));
         fake.EndSessions();
         await NamesAsync(source, other);
-        CollectionAssert.Contains(await NamesAsync(source, issue), "issue.md", "listed again");
+        CollectionAssert.Contains(await NamesAsync(source, issue), "ANYFS-1.md", "listed again");
     }
 
     [TestMethod]
@@ -753,7 +753,7 @@ public class JiraTests
         var fake = JiraSeed.Lab();
         fake.Issues.RemoveAll(i => i.Key == "BULK-101");
         await using var source = await StartAsync(fake, JiraSeed.Settings(fake, "/projects/BULK"));
-        StringAssert.StartsWith(await TextAsync(source, "BULK-102 Bulk issue 102/issue.md"), "# BULK-102");
+        StringAssert.StartsWith(await TextAsync(source, "BULK-102 Bulk issue 102/BULK-102.md"), "# BULK-102");
     }
 
     [TestMethod]
@@ -764,13 +764,13 @@ public class JiraTests
         settings.RefreshSeconds = 1;
         await using var source = await StartAsync(fake, settings);
         var listed = (await NamesAsync(source, "")).Single(n => n.StartsWith("ANYFS-1 ", StringComparison.Ordinal));
-        await TextAsync(source, $"{listed}/issue.md");
+        await TextAsync(source, $"{listed}/ANYFS-1.md");
 
         fake.IssueAt("ANYFS-1").Summary = "A new summary";
         await Task.Delay(TimeSpan.FromSeconds(1.2));
         CollectionAssert.Contains(await NamesAsync(source, ""), listed, "the listing as it is kept until the next walk");
-        StringAssert.StartsWith(await TextAsync(source, $"{listed}/issue.md"), "# ANYFS-1 A new summary", "what the client was shown opens, as it is now");
-        await Assert.ThrowsExactlyAsync<VfsException>(() => source.OpenAsync("ANYFS-99 Nothing/issue.md", VfsOpenMode.Read, CancellationToken.None));
+        StringAssert.StartsWith(await TextAsync(source, $"{listed}/ANYFS-1.md"), "# ANYFS-1 A new summary", "what the client was shown opens, as it is now");
+        await Assert.ThrowsExactlyAsync<VfsException>(() => source.OpenAsync("ANYFS-99 Nothing/ANYFS-99.md", VfsOpenMode.Read, CancellationToken.None));
     }
 
     /// <summary>
@@ -873,7 +873,7 @@ public class JiraTests
         var fake = JiraSeed.Lab();
         fake.CommentsCarried = 20;
         await using var source = await StartAsync(fake, JiraSeed.Settings(fake, "/projects/OPS"));
-        var md = await TextAsync(source, "OPS-1 An issue with a hundred comments/issue.md");
+        var md = await TextAsync(source, "OPS-1 An issue with a hundred comments/OPS-1.md");
         StringAssert.Contains(md, "Comment number 1.");
         StringAssert.Contains(md, "Comment number 100.");
         Assert.AreEqual(100, md.Split("\n### ").Length - 1);
@@ -967,7 +967,7 @@ public class JiraTests
     {
         var fake = JiraSeed.Lab();
         await using var source = await StartAsync(fake, JiraSeed.Settings(fake, "/projects/ANYFS"));
-        await Assert.ThrowsExactlyAsync<VfsException>(() => source.OpenAsync("ANYFS-1 List a project's issues/issue.md", VfsOpenMode.ReadWrite, CancellationToken.None));
+        await Assert.ThrowsExactlyAsync<VfsException>(() => source.OpenAsync("ANYFS-1 List a project's issues/ANYFS-1.md", VfsOpenMode.ReadWrite, CancellationToken.None));
         Assert.IsFalse(source.Capabilities.CanWrite);
     }
 
@@ -996,7 +996,7 @@ public class JiraTests
         await source.CountFilesAsync(CancellationToken.None);
         Assert.AreEqual(EnumerationState.Complete, source.Counters.State);
 
-        // 3 project.md, 5 + 1 + 250 issue.md, 1 + 3 attachments
+        // 3 project.md, 5 + 1 + 250 issue files, 1 + 3 attachments
         Assert.AreEqual(3 + 256 + 4, source.Counters.FilesKnown);
 
         // and says how far it has got through the projects, as the other servers' counts do (the review of 21-Nov-2026, C3)
@@ -1061,7 +1061,7 @@ public class JiraTests
         CollectionAssert.Contains(names, "BULK-7 Bulk issue seven, renamed");
         CollectionAssert.DoesNotContain(names, "BULK-7 Bulk issue 7");
         Assert.AreEqual(251, names.Count);
-        StringAssert.StartsWith(await TextAsync(source, "BULK-7 Bulk issue seven, renamed/issue.md"), "# BULK-7 Bulk issue seven, renamed\n");
+        StringAssert.StartsWith(await TextAsync(source, "BULK-7 Bulk issue seven, renamed/BULK-7.md"), "# BULK-7 Bulk issue seven, renamed\n");
 
         // what is held of the other 249 issues stands where it is: it was all read back, the project made again whole
         // from it and the one change, and every listing of it compared with the one held (the review of 21-Nov-2026, P12)
@@ -1117,7 +1117,7 @@ public class JiraTests
             CollectionAssert.Contains(names, "BULK-7 Bulk issue seven, renamed since");
             CollectionAssert.DoesNotContain(names, "BULK-7 Bulk issue 7");
             Assert.AreEqual(251, names.Count);
-            StringAssert.StartsWith(await TextAsync(second, "BULK-7 Bulk issue seven, renamed since/issue.md"), "# BULK-7 Bulk issue seven, renamed since\n");
+            StringAssert.StartsWith(await TextAsync(second, "BULK-7 Bulk issue seven, renamed since/BULK-7.md"), "# BULK-7 Bulk issue seven, renamed since\n");
         }
 
         // listings kept under other settings are not read back, and what was known of their reads goes with them

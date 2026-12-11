@@ -4,22 +4,27 @@ namespace AnyFS.Sources.Atlassian.Bamboo;
 
 /// <summary>
 /// The files a Bamboo source makes (spec 7.12): a plan's <c>plan.md</c> (its name and key, project, whether it is enabled,
-/// its web address, its description) and a build's <c>build.md</c> — how it went, why it ran, when and how long, its tests,
-/// a table of its jobs, the changes it built with their files, the Jira issues they name. The usual shape: a title, a block
-/// of <c>**Label:** value</c> lines, a rule, then the sections.
+/// its web address, its description) and a build's own file, named by its number (<c>#12.md</c>) — how it went, why it
+/// ran, when and how long, its tests, a table of its jobs, the changes it built with their files, the Jira issues they name.
+/// The usual shape: a title, a block of <c>**Label:** value</c> lines, a rule, then the sections.
 /// </summary>
 internal static class BambooDocuments
 {
-    /// <summary>Bumped when what the files hold, or how the tree's folders are named, changes (the listings a run before saved are not read back).</summary>
-    public const int Format = 1;
+    /// <summary>
+    /// Bumped when what the files hold, or how the tree's folders are named, changes (the listings a run before saved are
+    /// not read back). 2 since 11-Dec-2026: a build's file is named by its number, where it was <c>build.md</c>.
+    /// </summary>
+    public const int Format = 2;
 
     public const string PlanFile = "plan.md";
-    public const string BuildFile = "build.md";
     public const string BranchesFolder = "branches";
     public const string ArtifactsFolder = "artifacts";
 
     /// <summary>A build's folder name: <c>#12 Successful</c>, <c>#13 Failed</c>, <c>#14 In progress</c>.</summary>
     public static string BuildFolderName(BmResult result) => AtlassianNames.Safe($"#{result.Number} {result.Outcome}");
+
+    /// <summary>A build's own file in its folder, named by its number: <c>#12.md</c>.</summary>
+    public static string BuildFileName(BmResult result) => AtlassianNames.Safe($"#{result.Number}.md");
 
     /// <summary>A project's folder name: <c>Alpha (PROJ)</c>.</summary>
     public static string ProjectFolderName(BmProject project) => $"{AtlassianNames.Title(project.Name)} ({project.Key})";
@@ -45,7 +50,7 @@ internal static class BambooDocuments
         return AtlassianMarkdown.Bytes(sb);
     }
 
-    /// <summary>The build's <c>build.md</c>.</summary>
+    /// <summary>The build's own file, <c>#12.md</c>.</summary>
     public static byte[] Build(BmPlan plan, BmBuild build, Uri installation)
     {
         var r = build.Result;
