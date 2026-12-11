@@ -25,60 +25,30 @@ public class DialogLayoutTests
     [DataRow(300)]
     [DataRow(450)]
     [DataRow(700)]
-    public async Task TheSourceTypeListScrollsInsideADialogGivenLessHeightThanItAsksFor(int height)
-    {
-        var root = Path.Combine(Path.GetTempPath(), "anyfs-tests", "layout-" + Guid.NewGuid().ToString("N"));
-        try
+    public Task TheSourceTypeListScrollsInsideADialogGivenLessHeightThanItAsksFor(int height)
+        => AssertListScrollsAsync(height, engine =>
         {
-            await Session.Dispatch(async () =>
-            {
-                await using var engine = new AnyFsEngine(SettingsPaths.Resolve(Path.Combine(root, "settings")), BuiltIns.CreateRegistry(), NullLoggerFactory.Instance);
-                engine.Load();
-                await engine.StartAsync(null, CancellationToken.None);
-                var dialog = new SourceDialog(new SourceDialogViewModel(engine, new FakeDialogs(), null, null, askPath: true))
-                {
-                    SizeToContent = SizeToContent.Manual,
-                    Height = height,
-                };
-                dialog.Show();
-                await Task.Delay(100);
-
-                var list = dialog.GetVisualDescendants().OfType<ListBox>().First();
-                var scroller = list.GetVisualDescendants().OfType<ScrollViewer>().First();
-                Assert.IsTrue(list.Bounds.Height <= height, $"the list ({list.Bounds.Height}) fits the dialog ({height})");
-                Assert.IsTrue(scroller.Extent.Height > scroller.Viewport.Height, $"and scrolls: {scroller.Extent.Height} of content in {scroller.Viewport.Height}");
-
-                // every type is realized, not only as many as fit now: a virtualizing panel left the rest blank when the
-                // window manager gave the dialog more height than it was first measured at
-                var types = ((SourceDialogViewModel)dialog.DataContext!).VisiblePlugins.Count;
-                Assert.AreEqual(types, list.GetVisualDescendants().OfType<ListBoxItem>().Count(), "every source type has its row");
-
-                var name = dialog.FindControl<TextBox>("NameBox")!;
-                var y = name.TranslatePoint(default, dialog)!.Value.Y;
-                Assert.IsTrue(y >= 0 && y < height, $"the Name box is on screen, at {y} in a dialog {height} high");
-
-                dialog.Close();
-                return true;
-            }, CancellationToken.None);
-        }
-        finally
-        {
-            try
-            {
-                Directory.Delete(root, true);
-            }
-            catch (IOException)
-            {
-            }
-        }
-    }
+            var vm = new SourceDialogViewModel(engine, new FakeDialogs(), null, null, askPath: true);
+            return (new SourceDialog(vm), vm.VisiblePlugins.Count);
+        });
 
     /// <summary>The same for the Add mount dialog's list of providers.</summary>
     [TestMethod]
     [DataRow(300)]
     [DataRow(450)]
     [DataRow(700)]
-    public async Task TheMountProviderListScrollsInsideADialogGivenLessHeightThanItAsksFor(int height)
+    public Task TheMountProviderListScrollsInsideADialogGivenLessHeightThanItAsksFor(int height)
+        => AssertListScrollsAsync(height, engine =>
+        {
+            var vm = new MountDialogViewModel(engine, new FakeDialogs(), engine.Collections.Single(), null);
+            return (new MountDialog(vm), vm.VisibleProviders.Count);
+        });
+
+    /// <summary>
+    /// Shows the dialog <paramref name="create"/> makes at <paramref name="height"/>: its list fits the dialog
+    /// and scrolls, every item has its row, and the Name box is on screen.
+    /// </summary>
+    private static async Task AssertListScrollsAsync(int height, Func<AnyFsEngine, (Window Dialog, int Items)> create)
     {
         var root = Path.Combine(Path.GetTempPath(), "anyfs-tests", "layout-" + Guid.NewGuid().ToString("N"));
         try
@@ -88,12 +58,9 @@ public class DialogLayoutTests
                 await using var engine = new AnyFsEngine(SettingsPaths.Resolve(Path.Combine(root, "settings")), BuiltIns.CreateRegistry(), NullLoggerFactory.Instance);
                 engine.Load();
                 await engine.StartAsync(null, CancellationToken.None);
-                var vm = new MountDialogViewModel(engine, new FakeDialogs(), engine.Collections.Single(), null);
-                var dialog = new MountDialog(vm)
-                {
-                    SizeToContent = SizeToContent.Manual,
-                    Height = height,
-                };
+                var (dialog, items) = create(engine);
+                dialog.SizeToContent = SizeToContent.Manual;
+                dialog.Height = height;
                 dialog.Show();
                 await Task.Delay(100);
 
@@ -101,7 +68,10 @@ public class DialogLayoutTests
                 var scroller = list.GetVisualDescendants().OfType<ScrollViewer>().First();
                 Assert.IsTrue(list.Bounds.Height <= height, $"the list ({list.Bounds.Height}) fits the dialog ({height})");
                 Assert.IsTrue(scroller.Extent.Height > scroller.Viewport.Height, $"and scrolls: {scroller.Extent.Height} of content in {scroller.Viewport.Height}");
-                Assert.AreEqual(vm.VisibleProviders.Count, list.GetVisualDescendants().OfType<ListBoxItem>().Count(), "every provider has its row");
+
+                // every item is realized, not only as many as fit now: a virtualizing panel left the rest blank when the
+                // window manager gave the dialog more height than it was first measured at
+                Assert.AreEqual(items, list.GetVisualDescendants().OfType<ListBoxItem>().Count(), "every item has its row");
 
                 var name = dialog.FindControl<TextBox>("NameBox")!;
                 var y = name.TranslatePoint(default, dialog)!.Value.Y;
