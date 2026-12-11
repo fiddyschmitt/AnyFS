@@ -17,47 +17,55 @@
         <Button Content="Cancel" IsCancel="True" Click="Cancel_Click" MinWidth="80" />
       </StackPanel>
     </StackPanel>
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
-      <Grid ColumnDefinitions="260,16,*">
-        <DockPanel Grid.Column="0" IsVisible="{Binding IsNew}">
-          <TextBlock DockPanel.Dock="Top" Classes="caption" Text="Mount provider" />
-          <TextBox DockPanel.Dock="Top" Text="{Binding Filter}" PlaceholderText="Filter providers" Margin="0,0,0,6" AutomationProperties.Name="Filter providers" />
-          <!-- pill filters: kernel file systems and shares; nothing to install as an administrator -->
-          <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="6" Margin="0,0,0,8">
-            <ToggleButton Classes="pill" Content="High performance" IsChecked="{Binding HighPerformanceOnly}" ToolTip.Tip="Kernel file systems and shares: WinFsp, FUSE, SMB" />
-            <ToggleButton Classes="pill" Content="No admin" IsChecked="{Binding NoAdminOnly}" ToolTip.Tip="Hide providers that need an administrator to install something first" />
-          </StackPanel>
-          <ListBox ItemsSource="{Binding VisibleProviders}" SelectedItem="{Binding SelectedProvider}" MinHeight="200">
-            <ListBox.ItemContainerTheme>
-              <ControlTheme TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}" x:DataType="vm:ProviderChoiceViewModel">
-                <Setter Property="IsEnabled" Value="{Binding OnThisOs}" />
-              </ControlTheme>
-            </ListBox.ItemContainerTheme>
-            <ListBox.ItemTemplate>
-              <DataTemplate x:DataType="vm:ProviderChoiceViewModel">
-                <Grid ColumnDefinitions="Auto,*" Margin="0,2">
-                  <Border Classes="badge" Classes.icon="{Binding IconKey, Converter={x:Static g:Converters.HasPluginIcon}}" Width="26" Height="26" Margin="0,0,8,0">
-                    <Panel>
-                      <TextBlock Text="{Binding Initial}" />
-                      <Image Source="{Binding IconKey, Converter={x:Static g:Converters.PluginIcon}}" />
-                    </Panel>
-                  </Border>
-                  <StackPanel Grid.Column="1">
-                    <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" />
-                    <TextBlock Classes="muted" Text="{Binding Caption}" TextWrapping="Wrap" />
-                  </StackPanel>
-                </Grid>
-              </DataTemplate>
-            </ListBox.ItemTemplate>
-          </ListBox>
-        </DockPanel>
-        <StackPanel Grid.Column="0" IsVisible="{Binding !IsNew}">
-          <TextBlock Classes="caption" Text="Mount provider" />
-          <TextBlock Text="{Binding SelectedProvider.DisplayName, FallbackValue=''}" FontWeight="SemiBold" />
-          <TextBlock Classes="muted" Text="{Binding SelectedProvider.Description, FallbackValue=''}" TextWrapping="Wrap" />
+    <!-- each column scrolls on its own: the provider list inside its own ListBox, the form inside its own
+         ScrollViewer (one ScrollViewer around both laid the list out at its full height; see SourceDialog.axaml) -->
+    <Grid ColumnDefinitions="260,16,*">
+      <DockPanel Grid.Column="0" IsVisible="{Binding IsNew}">
+        <TextBlock DockPanel.Dock="Top" Classes="caption" Text="Mount provider" />
+        <TextBox DockPanel.Dock="Top" Text="{Binding Filter}" PlaceholderText="Filter providers" Margin="0,0,0,6" AutomationProperties.Name="Filter providers" />
+        <!-- pill filters: kernel file systems and shares; nothing to install as an administrator -->
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="6" Margin="0,0,0,8">
+          <ToggleButton Classes="pill" Content="High performance" IsChecked="{Binding HighPerformanceOnly}" ToolTip.Tip="Kernel file systems and shares: WinFsp, FUSE, SMB" />
+          <ToggleButton Classes="pill" Content="No admin" IsChecked="{Binding NoAdminOnly}" ToolTip.Tip="Hide providers that need an administrator to install something first" />
         </StackPanel>
+        <!-- a plain StackPanel, not the virtualizing one: see SourceDialog.axaml -->
+        <ListBox ItemsSource="{Binding VisibleProviders}" SelectedItem="{Binding SelectedProvider}" MinHeight="200">
+          <ListBox.ItemsPanel>
+            <ItemsPanelTemplate>
+              <StackPanel />
+            </ItemsPanelTemplate>
+          </ListBox.ItemsPanel>
+          <ListBox.ItemContainerTheme>
+            <ControlTheme TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}" x:DataType="vm:ProviderChoiceViewModel">
+              <Setter Property="IsEnabled" Value="{Binding OnThisOs}" />
+            </ControlTheme>
+          </ListBox.ItemContainerTheme>
+          <ListBox.ItemTemplate>
+            <DataTemplate x:DataType="vm:ProviderChoiceViewModel">
+              <Grid ColumnDefinitions="Auto,*" Margin="0,2">
+                <Border Classes="badge" Classes.icon="{Binding IconKey, Converter={x:Static g:Converters.HasPluginIcon}}" Width="26" Height="26" Margin="0,0,8,0">
+                  <Panel>
+                    <TextBlock Text="{Binding Initial}" />
+                    <Image Source="{Binding IconKey, Converter={x:Static g:Converters.PluginIcon}}" />
+                  </Panel>
+                </Border>
+                <StackPanel Grid.Column="1">
+                  <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" />
+                  <TextBlock Classes="muted" Text="{Binding Caption}" TextWrapping="Wrap" />
+                </StackPanel>
+              </Grid>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+      </DockPanel>
+      <StackPanel Grid.Column="0" IsVisible="{Binding !IsNew}">
+        <TextBlock Classes="caption" Text="Mount provider" />
+        <TextBlock Text="{Binding SelectedProvider.DisplayName, FallbackValue=''}" FontWeight="SemiBold" />
+        <TextBlock Classes="muted" Text="{Binding SelectedProvider.Description, FallbackValue=''}" TextWrapping="Wrap" />
+      </StackPanel>
 
-        <StackPanel Grid.Column="2">
+      <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto">
+        <StackPanel>
           <Border Background="{DynamicResource SystemControlBackgroundBaseLowBrush}" CornerRadius="6" Padding="10,8" Margin="0,0,0,10" IsVisible="{Binding ProviderUnavailable}">
             <StackPanel Spacing="8">
               <StackPanel Orientation="Horizontal" Spacing="8">
@@ -83,7 +91,7 @@
             <views:SettingsFormView DataContext="{Binding Form}" />
           </Panel>
         </StackPanel>
-      </Grid>
-    </ScrollViewer>
+      </ScrollViewer>
+    </Grid>
   </DockPanel>
 </Window>
