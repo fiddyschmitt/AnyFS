@@ -56,11 +56,14 @@
           </ListBox.ItemTemplate>
         </ListBox>
       </DockPanel>
-      <StackPanel Grid.Column="0" IsVisible="{Binding !IsNew}">
-        <TextBlock Classes="caption" Text="Source type" />
-        <TextBlock Text="{Binding SelectedPlugin.DisplayName, FallbackValue=''}" FontWeight="SemiBold" />
-        <TextBlock Classes="muted" Text="{Binding SelectedPlugin.Description, FallbackValue=''}" TextWrapping="Wrap" />
-      </StackPanel>
+      <!-- editing: the type and its description, which can be long, scroll on their own like the form beside them -->
+      <ScrollViewer Grid.Column="0" IsVisible="{Binding !IsNew}" VerticalScrollBarVisibility="Auto">
+        <StackPanel>
+          <TextBlock Classes="caption" Text="Source type" />
+          <TextBlock Text="{Binding SelectedPlugin.DisplayName, FallbackValue=''}" FontWeight="SemiBold" />
+          <TextBlock Classes="muted" Text="{Binding SelectedPlugin.Description, FallbackValue=''}" TextWrapping="Wrap" />
+        </StackPanel>
+      </ScrollViewer>
 
       <!-- (2) the primary setting (a site's address), name, path, flags, the rest of the form -->
       <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto">
