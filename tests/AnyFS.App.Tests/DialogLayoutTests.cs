@@ -45,8 +45,8 @@ public class DialogLayoutTests
         });
 
     /// <summary>
-    /// Shows the dialog <paramref name="create"/> makes at <paramref name="height"/>: its list fits the dialog
-    /// and scrolls, every item has its row, and the Name box is on screen.
+    /// Shows the dialog <paramref name="create"/> makes at <paramref name="height"/>: its list fits above the OK
+    /// button and scrolls, every item has its row, and the Name box is on screen.
     /// </summary>
     private static async Task AssertListScrollsAsync(int height, Func<AnyFsEngine, (Window Dialog, int Items)> create)
     {
@@ -73,7 +73,10 @@ public class DialogLayoutTests
 
                 var list = dialog.GetVisualDescendants().OfType<ListBox>().First();
                 var scroller = list.GetVisualDescendants().OfType<ScrollViewer>().First();
-                Assert.IsTrue(list.Bounds.Height <= height, $"the list ({list.Bounds.Height}) fits the dialog ({height})");
+                var ok = dialog.GetVisualDescendants().OfType<Button>().First(b => b.IsDefault);
+                var listBottom = list.TranslatePoint(new Point(0, list.Bounds.Height), dialog)!.Value.Y;
+                var okTop = ok.TranslatePoint(default, dialog)!.Value.Y;
+                Assert.IsTrue(listBottom <= okTop, $"the list ends ({listBottom}) above the OK button ({okTop}) in a dialog {height} high");
                 Assert.IsTrue(scroller.Extent.Height > scroller.Viewport.Height, $"and scrolls: {scroller.Extent.Height} of content in {scroller.Viewport.Height}");
 
                 // every item is realized, not only as many as fit now: a virtualizing panel left the rest blank when the
