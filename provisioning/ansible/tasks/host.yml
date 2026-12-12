@@ -1,6 +1,7 @@
 ---
 # A machine that runs anyfs: the FUSE mount needs libfuse3, and `user_allow_other` for the mount to
-# be visible to other users (the provider's allow_other option, on by default).
+# be visible to other users (the provider's allow_other option, on by default). And a tiling desktop
+# with no screen, for anyfs's window.
 
 - name: fuse3
   ansible.builtin.apt:
@@ -21,4 +22,41 @@
     state: directory
     owner: "{{ lab_user }}"
     group: "{{ lab_user }}"
+    mode: "0755"
+
+# anyfs's window as a tiling window manager shows it: sway gives a window the whole of its tile, whatever size the
+# window asks for (the Add source dialog came out 1,425 px high where it asks for 820 at most). sway with no screen,
+# XWayland, which the window draws through, grim for screenshots and xdotool for the wheel; and the X11 libraries and
+# fonts the window loads. /opt/anyfs/sway-headless.sh starts it when asked; nothing starts at boot. Without sway's
+# recommended packages (a terminal, wallpapers, a screen locker).
+- name: A tiling desktop with no screen (sway, XWayland), and what anyfs's window needs to draw on it
+  ansible.builtin.apt:
+    name:
+      - sway
+      - xwayland
+      - grim
+      - xdotool
+      - fonts-dejavu-core
+      - libx11-6
+      - libice6
+      - libsm6
+      - libxi6
+      - libxrandr2
+      - libxcursor1
+      - libxext6
+      - libxrender1
+      - libfontconfig1
+    install_recommends: false
+    state: present
+
+- name: The test account reads the VM's mouse and keyboard, which sway's seat takes (without a pointer there, XWayland gives clicks to no window)
+  ansible.builtin.user:
+    name: "{{ lab_user }}"
+    groups: [input]
+    append: true
+
+- name: The tiling desktop's start and stop (/opt/anyfs/sway-headless.sh)
+  ansible.builtin.copy:
+    src: sway-headless.sh
+    dest: /opt/anyfs/sway-headless.sh
     mode: "0755"

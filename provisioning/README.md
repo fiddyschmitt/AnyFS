@@ -9,7 +9,7 @@ two OSes' machines reach each host's mounts, so each OS is tested as a client of
 | Machine | Role | OS | Address | Runs on | Configured by |
 |---|---|---|---|---|---|
 | `anyfs-debian-2` | upstream: sshd + the fixture tree, Samba share `fixture`; remote client (cifs, davfs2, curl, lftp) | Debian 13 | 192.168.0.96 | VirtualBox, this PC | `ansible/playbook.yml` |
-| `anyfs-debian-1` | runs anyfs (linux-x64): FUSE, SMB, WebDAV, FTP, HTTP; local client | Debian 13 | 192.168.0.95 | VirtualBox, this PC | `ansible/playbook.yml` |
+| `anyfs-debian-1` | runs anyfs (linux-x64): FUSE, SMB, WebDAV, FTP, HTTP; local client; sway with no screen, to see anyfs's window as a tiling window manager shows it | Debian 13 | 192.168.0.95 | VirtualBox, this PC | `ansible/playbook.yml` |
 | `anyfs-win11-1` | runs anyfs (win-x64) with WinFsp: WinFsp, SMB, WebDAV, FTP, HTTP; local client (Explorer-style UNC paths, `net use /TCPPORT`, WebClient, curl) | Windows 11 25H2 Enterprise (evaluation) | 192.168.0.97 | VirtualBox, this PC | `windows/provision.ps1` |
 | `anyfs-macos-1` | runs anyfs (osx-arm64): SMB, WebDAV, FTP, HTTP; local client (`mount_smbfs`, `mount_webdav`, curl) | macOS 15 Sequoia | 192.168.0.98 | tart on the Mac mini (192.168.0.33) | `macos/provision.sh` |
 | `anyfs-dc-1` | the SharePoint farms' domain controller: Active Directory, DNS, the farms' accounts (off by default) | Windows Server 2022 Core (evaluation) | 192.168.0.91 | VirtualBox, this PC | `windows/dc-provision.ps1` |
@@ -144,7 +144,8 @@ PASS/WARN/FAIL lines; a FAIL stops Vagrant there.
 | `settings.yml` | The only file you normally edit: the machines, their roles, addresses and sizes, the logins, the Mac |
 | `Vagrantfile` | The VirtualBox VMs: box, CPU/RAM, bridged network, shared folders, provisioners, smoke tests |
 | `ansible/playbook.yml` | The configuration inside each Linux VM; what a VM gets depends on its role |
-| `ansible/tasks/` | `base.yml` (every VM), `upstream.yml` (sshd, Samba, the SSHFS key), `host.yml` (fuse3), `gitlab.yml` (GitLab and its runner in Docker, the domain's Kerberos and LDAP, the seed) |
+| `ansible/tasks/` | `base.yml` (every VM), `upstream.yml` (sshd, Samba, the SSHFS key), `host.yml` (fuse3; sway, XWayland, grim, xdotool), `gitlab.yml` (GitLab and its runner in Docker, the domain's Kerberos and LDAP, the seed) |
+| `ansible/files/sway-headless.sh` | Starts and stops the tiling desktop on a Linux host (`/opt/anyfs/sway-headless.sh`) |
 | `ansible/templates/gitlab*`, `ansible/templates/krb5.conf.j2`, `ansible/files/gitlab-*` | The GitLab server's configuration, Compose file and env file, the domain's realm, its seed and the tokens it makes |
 | `ansible/templates/smoke-test.sh.j2` | A Linux VM's smoke test (`/opt/anyfs/smoke-test.sh`) |
 | `windows/provision.ps1` | The configuration inside the Windows VM (OpenSSH, WinFsp, WebClient, RunRemote, autologon) |
@@ -176,6 +177,24 @@ stored SMB credentials live), waits for `anyfs status` to go green, then exercis
 the host itself, from the upstream machine and from the other OSes' machines over SSH and compares
 against the fixture. A machine that can't be reached marks its rows Inconclusive: the host's rows
 when it is the host, its own rows when it is a client.
+
+## anyfs's window under a tiling window manager
+
+A tiling window manager gives a window the whole of its tile, whatever size the window asks for: under sway
+the Add source dialog came out 1,425 px high, where it asks for 820 at most, and its list of source types
+stopped part way (issue 1 on GitHub). `anyfs-debian-1` has sway with no screen to see that on: its headless
+backend, drawn in software, with XWayland for anyfs's window, and the VM's own mouse and keyboard in its seat
+(without a pointer there XWayland gives a click to no window). Nothing of it starts at boot.
+
+    ssh -i ~/.ssh/anyfs_lab_ed25519 user@192.168.0.95
+    /opt/anyfs/sway-headless.sh start 2560x1440 && eval "$(/opt/anyfs/sway-headless.sh env)"
+    swaymsg exec ./anyfs                         # from a folder holding a linux-x64 anyfs
+    swaymsg -t get_tree                          # each window: where, how big, tiled or floating
+    swaymsg seat seat0 cursor set 900 1385       # then: seat seat0 cursor press button1, release button1
+    xdotool mousemove 900 700 click 5            # the wheel, down
+    swaymsg -- output HEADLESS-1 mode --custom 2560x480   # a smaller screen, while it runs
+    grim shot.png
+    /opt/anyfs/sway-headless.sh stop
 
 ## Design notes
 

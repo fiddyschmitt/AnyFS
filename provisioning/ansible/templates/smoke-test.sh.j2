@@ -39,6 +39,21 @@ check "the SSHFS key logs in" sudo -n -u {{ accounts.linux.user }} ssh -i {{ lin
 check "fuse3 (fusermount3 and libfuse3.so.3 or .so.4; the provider resolves either)" bash -c 'command -v fusermount3 && ldconfig -p | grep -qE "libfuse3[.]so[.][34]"'
 check "user_allow_other in /etc/fuse.conf" grep -qx user_allow_other /etc/fuse.conf
 check "/dev/fuse" test -c /dev/fuse
+check "the tiling desktop's programs: sway, Xwayland, grim, xdotool" bash -c 'command -v sway && command -v Xwayland && command -v grim && command -v xdotool'
+check "{{ accounts.linux.user }} reads the VM's mouse and keyboard (the input group)" bash -c 'id -nG {{ accounts.linux.user }} | grep -qw input'
+# sway starts with no screen, has a pointer in its seat and draws; not where the account runs it already, which this would stop
+if sudo -n -u {{ accounts.linux.user }} /opt/anyfs/sway-headless.sh env >/dev/null 2>&1; then
+    warn "the tiling desktop runs for {{ accounts.linux.user }} already: not tried again here"
+else
+    check "the tiling desktop starts, with a pointer in its seat, and draws" sudo -n -u {{ accounts.linux.user }} bash -c '
+        f=$(mktemp --suffix=.png)
+        /opt/anyfs/sway-headless.sh start 640x480 && eval "$(/opt/anyfs/sway-headless.sh env)" &&
+            swaymsg -t get_seats | jq -e ".[0].capabilities % 2 == 1" && grim "$f" && test -s "$f"
+        s=$?
+        /opt/anyfs/sway-headless.sh stop
+        rm -f "$f"
+        exit $s'
+fi
 {% endif %}
 {% if machine.role == 'gitlab' %}
 
