@@ -36,6 +36,7 @@ public static class SmbConditions
         new("deep_tree_long_names", null, DeepTree),
         new("many_small_files_1000", null, ManySmall),
         new("big_folder_5000", null, BigFolder),
+        new("dot_entries", null, DotEntries),
         new("timestamps", null, Timestamps),
         new("disk_space", null, DiskSpace),
         new("sparse_4_5gib", null, Sparse),
@@ -399,6 +400,27 @@ public static class SmbConditions
         SmbOps.RemoveStrict(p.C, p.Mnt(d)).Must("delete the 1000");
         p.Note($"create {Seconds(create)}, delete {Seconds(delete)}");
         p.Must(SmbOps.WaitForGone(p.S, p.Backing(d), 10), "gone on the host");
+    }
+
+    /// <summary>
+    /// A folder's listing shows "." and ".." once each on the client, and an empty folder's those two alone. The server
+    /// lists the two (LibSmb from 0.4.0): with no entry at all for an empty folder, Windows told a program "file not
+    /// found", which Python's os.scandir takes for a failure. Linux and macOS make the two themselves, so there the
+    /// check is that the server's are not shown beside their own.
+    /// </summary>
+    private static void DotEntries(SmbPair p)
+    {
+        var top = SmbPair.Unique("dots");
+        SmbOps.Mkdir(p.C, p.Mnt(top, "empty")).Must("mkdir " + top + "/empty");
+        p.Cleanup(() => SmbOps.Remove(p.C, p.Mnt(top)));
+        SmbOps.WriteText(p.C, p.Mnt(top, "a.txt"), "a").Must("write a.txt");
+        foreach (var (what, dir, children) in new[] { ("the empty folder", p.Mnt(top, "empty"), Array.Empty<string>()), ("the folder it is in", p.Mnt(top), new[] { "a.txt", "empty" }) })
+        {
+            var dots = SmbOps.CountDots(p.C, dir);
+            p.Check(dots.Code == 0 && dots.Output.Trim() == "1 1", $"{what} lists \".\" and \"..\" so often: {SmbOps.Tail(dots.Output.Trim(), 500)} (exit {dots.Code}), want 1 1");
+            var names = SmbOps.ListNames(p.C, dir).Order(StringComparer.Ordinal).ToList();
+            p.Check(names.SequenceEqual(children), $"{what} lists [{string.Join(", ", names)}], want [{string.Join(", ", children)}]");
+        }
     }
 
     /// <summary>

@@ -175,6 +175,15 @@ public static class SmbOps
             ? $"@([IO.Directory]::EnumerateFileSystemEntries({Q(h, dir)})).Count"
             : $"""ls -f {Q(h, dir)} | grep -cv '^\.\.\?$'""", 600);
 
+    /// <summary>
+    /// How often a directory's listing shows "." and how often "..", on the machine, as "1 1": counted in Windows' dir,
+    /// which fails on a directory whose listing has no entry at all ("File Not Found"), and in ls -a elsewhere.
+    /// </summary>
+    public static SmbResult CountDots(Machine h, string dir)
+        => Run(h, h.IsWindows
+            ? $$"""$l = cmd /c dir /a {{Q(h, dir)}}; if ($LASTEXITCODE -ne 0) { throw "dir: $($l -join ' ')" }; "$(@($l -match '<DIR>\s+\.$').Count) $(@($l -match '<DIR>\s+\.\.$').Count)" """
+            : $$"""l=$(ls -a1 {{Q(h, dir)}}) && echo "$(printf '%s\n' "$l" | grep -cx '\.') $(printf '%s\n' "$l" | grep -cx '\.\.')" """);
+
     /// <summary>A directory's children counted the expensive way: a listing with every entry's attributes, as Finder and Explorer list.</summary>
     public static int CountWithAttributes(Machine h, string dir)
         => int.Parse(Run(h, h.IsWindows

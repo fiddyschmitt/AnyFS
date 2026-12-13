@@ -62,7 +62,8 @@ mount must come back within 3 s (`SlowSourceHoldsUpNothingOverSmb`).
 round trips,
 a 256 MiB file each way (neither way over four times slower than the other: a client held up, as
 a Mac was by megabyte writes, copies right and slowly), ranges, edits in place, renames and deletes, special names, case, a deep
-tree, 1000 small files and a 5000-entry folder, timestamps, disk space, a 4.5 GiB sparse file,
+tree, 1000 small files and a 5000-entry folder, "." and ".." once in a folder's listing and alone in an empty
+folder's, timestamps, disk space, a 4.5 GiB sparse file,
 concurrent writers and readers, churn while listing, a copy killed half-way, 50 listings at once,
 a read, a listing, a lookup and an open whose source call takes 10 s, each holding up no listing or
 other read on the connection, a read the source holds for 90 s (longer than a client waits for a
