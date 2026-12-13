@@ -432,23 +432,6 @@ public class ProtocolTests
         Assert.AreEqual("a/b", SmbPath.FromSmbName(@"\a\.\c\..\b\"));
     }
 
-    /// <summary>A connection cannot hold more than the cap of opens (a client that never closes would use up the backend's handles).</summary>
-    [TestMethod]
-    public async Task OpensAreCapped()
-    {
-        var dir = Dir();
-        await File.WriteAllTextAsync(Path.Combine(dir, "f.txt"), "x");
-        var server = NewServer(dir);
-        var c = Connection(server);
-        var tree = await TreeConnectAsync(c);
-        for (var i = 0; i < SmbConnection.MaxOpenFiles; i++)
-        {
-            DirHandle(c, server, "");
-        }
-
-        Assert.AreEqual(Status.InsufficientResources, StatusOf(await HandleAsync(c, Head(Command.Create, tree), CreateSeg("f.txt"))));
-    }
-
     [TestMethod]
     public void AUserNeedsAPassword()
     {

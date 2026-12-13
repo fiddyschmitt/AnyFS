@@ -26,8 +26,11 @@ internal sealed class OpenFile(FileId id, SmbShare share, string path, ISmbFile?
     /// <summary>Its share-relative path, which a rename through it changes.</summary>
     public string Path { get; set; } = path;
 
-    /// <summary>The open file; null for a directory, and for a file opened without access to its data until it reads.</summary>
-    public ISmbFile? File { get; private set; } = file;
+    /// <summary>
+    /// The open file; null for a directory, and for a file opened without access to its data until it reads: the
+    /// connection gives it one then (<see cref="SmbConnection.GiveFile"/>), which is the only change it sees.
+    /// </summary>
+    public ISmbFile? File { get; set; } = file;
 
     public bool IsDirectory { get; } = isDirectory;
 
@@ -60,13 +63,6 @@ internal sealed class OpenFile(FileId id, SmbShare share, string path, ISmbFile?
     }
 
     public string Name => SmbPath.Name(Path);
-
-    /// <summary>
-    /// The file to read from, opened now for an open that asked for no access to the data and reads all the same (some
-    /// clients do): until then such an open holds nothing open in the file system. Called under <see cref="Gate"/>.
-    /// </summary>
-    public async ValueTask<ISmbFile> FileToReadAsync(CancellationToken ct)
-        => File ??= await Share.FileSystem.OpenAsync(Path, SmbOpenMode.Read, ct).ConfigureAwait(false);
 
     /// <summary>
     /// The open's attributes, size and modification time as they are now (a write through it shows), looked up afresh.

@@ -1035,6 +1035,10 @@ public sealed class ConcurrencyTests
         => Assert.ThrowsExactly<ArgumentException>(() => SmbServer.Start(new SmbServerOptions { EndPoint = new IPEndPoint(IPAddress.Loopback, 0), MaxConcurrentRequests = 0 }));
 
     [TestMethod]
+    public void NoOpenFilesAtOnceIsRefused()
+        => Assert.ThrowsExactly<ArgumentException>(() => SmbServer.Start(new SmbServerOptions { EndPoint = new IPEndPoint(IPAddress.Loopback, 0), MaxOpenFiles = 0 }));
+
+    [TestMethod]
     public void ANegativeInterimDelayIsRefused()
         => Assert.ThrowsExactly<ArgumentException>(() => SmbServer.Start(new SmbServerOptions { EndPoint = new IPEndPoint(IPAddress.Loopback, 0), InterimResponseDelay = TimeSpan.FromSeconds(-1) }));
 

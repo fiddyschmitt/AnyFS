@@ -6,7 +6,7 @@ using static LibSmb.Tests.TestSupport;
 namespace LibSmb.Tests;
 
 /// <summary>
-/// Apple's extensions, lookups by name and read-only shares.
+/// Apple's extensions, lookups by name, read-only shares and the files a connection holds open.
 /// </summary>
 [TestClass]
 public class ShareBehaviourTests
@@ -354,6 +354,189 @@ public class ShareBehaviourTests
         Assert.AreEqual(1, counting.Opens, "nothing more opened in the file system");
     }
 
+    /// <summary>
+    /// A connection holds at most MaxOpenFiles files open in the file system: past that an open is refused with
+    /// STATUS_TOO_MANY_OPENED_FILES, before it reaches the file system, until one is closed. Only an open that holds a
+    /// file there counts. A directory's open holds none, nor does an open of a file for its attributes, and there may be
+    /// any number of those: every open counted, 16,384 at most, as before, a program that held more directories than
+    /// that open at once (.NET's recursive listing of a Windows volume does, in Windows\WinSxS) was refused with
+    /// "insufficient system resources".
+    /// </summary>
+    [TestMethod]
+    public async Task OnlyOpensThatHoldAFileCountAmongAConnectionsOpenFiles()
+    {
+        Assert.AreEqual(16384, new SmbServerOptions().MaxOpenFiles, "unless set");
+        var dir = Dir();
+        Directory.CreateDirectory(Path.Combine(dir, "sub"));
+        await File.WriteAllTextAsync(Path.Combine(dir, "f.txt"), "hello");
+        var counting = new CountingFileSystem(new LocalFileSystem(dir));
+        var server = Track(SmbServer.Start(new SmbServerOptions { EndPoint = new(System.Net.IPAddress.Loopback, 0), MaxOpenFiles = 3 }, [new SmbShare("data", counting)]));
+        var c = Connection(server);
+        var tree = TreeIdOf(await HandleAsync(c, Head(Command.TreeConnect), TreeConnectSeg("data")));
+        const uint readAttributes = 0x80;
+
+        for (var i = 0; i < 20_000; i++)
+        {
+            await OpenAsync(c, tree, i % 2 == 0 ? "sub" : "", readAttributes, options: CreateOptions.DirectoryFile);
+        }
+
+        for (var i = 0; i < 100; i++)
+        {
+            await OpenAsync(c, tree, "f.txt", readAttributes);
+        }
+
+        Assert.AreEqual(0, c.FilesHeld, "directories, and a file opened for its attributes");
+        Assert.AreEqual(0, counting.Opens);
+
+        var held = new List<byte[]>();
+        for (var i = 0; i < 3; i++)
+        {
+            held.Add(await OpenAsync(c, tree, "f.txt", Access.FileReadData));
+        }
+
+        Assert.AreEqual(3, c.FilesHeld);
+        Assert.AreEqual(Status.TooManyOpenedFiles, StatusOf(await HandleAsync(c, Head(Command.Create, tree), CreateSeg("f.txt", Access.FileReadData))), "a fourth file");
+        Assert.AreEqual(Status.TooManyOpenedFiles, StatusOf(await HandleAsync(c, Head(Command.Create, tree), CreateSeg("new.txt", Access.FileWriteData, Disposition.Create))), "a file to create");
+        Assert.IsFalse(File.Exists(Path.Combine(dir, "new.txt")), "the open refused, its file was created all the same");
+        Assert.AreEqual(3, counting.Opens, "a refused open reached the file system");
+        Assert.AreEqual(3, c.FilesHeld);
+        await OpenAsync(c, tree, "sub", readAttributes, options: CreateOptions.DirectoryFile);
+        await OpenAsync(c, tree, "f.txt", readAttributes);
+
+        var (status, reply) = await c.CloseAsync(SmbTestClient.CloseBody(held[0]), None);
+        reply.Dispose();
+        Assert.AreEqual(Status.Success, status);
+        Assert.AreEqual(2, c.FilesHeld, "one closed");
+        await OpenAsync(c, tree, "f.txt", Access.FileReadData);
+        Assert.AreEqual(Status.TooManyOpenedFiles, StatusOf(await HandleAsync(c, Head(Command.Create, tree), CreateSeg("f.txt", Access.FileReadData))), "and again one too many");
+    }
+
+    /// <summary>
+    /// A file counts among a connection's open files from when it opens in the file system until its open ends. One that
+    /// does not open is not counted. An open for a file's attributes counts once it reads, which opens its file, and
+    /// such a read is refused when the connection holds as many as it may. A share removed takes its files' count with it.
+    /// </summary>
+    [TestMethod]
+    public async Task AFileCountsFromWhenItOpensUntilItsOpenEnds()
+    {
+        var dir = Dir();
+        foreach (var name in new[] { "a.txt", "b.txt", "locked.txt" })
+        {
+            await File.WriteAllTextAsync(Path.Combine(dir, name), "hello");
+        }
+
+        var counting = new CountingFileSystem(new LocalFileSystem(dir)) { RefusesToOpen = "locked.txt" };
+        var server = Track(SmbServer.Start(new SmbServerOptions { EndPoint = new(System.Net.IPAddress.Loopback, 0), MaxOpenFiles = 1 }, [new SmbShare("data", counting)]));
+        var c = Connection(server);
+        server.Connections.TryAdd(c, 0);
+        var tree = TreeIdOf(await HandleAsync(c, Head(Command.TreeConnect), TreeConnectSeg("data")));
+        const uint readAttributes = 0x80;
+
+        async Task<uint> Read(byte[] fileId)
+        {
+            var read = new byte[48];
+            Wire.Put32(read, 4, 5);
+            fileId.CopyTo(read, 16);
+            var (status, reply) = await c.ReadAsync(read, None);
+            reply.Dispose();
+            return status;
+        }
+
+        async Task Close(byte[] fileId)
+        {
+            var (status, reply) = await c.CloseAsync(SmbTestClient.CloseBody(fileId), None);
+            reply.Dispose();
+            Assert.AreEqual(Status.Success, status);
+        }
+
+        Assert.AreEqual(Status.SharingViolation, StatusOf(await HandleAsync(c, Head(Command.Create, tree), CreateSeg("locked.txt", Access.FileReadData))));
+        Assert.AreEqual(0, c.FilesHeld, "a file that did not open");
+
+        var first = await OpenAsync(c, tree, "a.txt", readAttributes);
+        var second = await OpenAsync(c, tree, "b.txt", readAttributes);
+        Assert.AreEqual(0, c.FilesHeld, "two opens for attributes");
+        Assert.AreEqual(Status.Success, await Read(first));
+        Assert.AreEqual(1, c.FilesHeld, "one of them read");
+        Assert.AreEqual(Status.Success, await Read(first));
+        Assert.AreEqual(1, c.FilesHeld, "and read again, through the file it has");
+        Assert.AreEqual(Status.TooManyOpenedFiles, await Read(second), "a read that would open a second file");
+        Assert.AreEqual(Status.TooManyOpenedFiles, StatusOf(await HandleAsync(c, Head(Command.Create, tree), CreateSeg("b.txt", Access.FileReadData))));
+        Assert.AreEqual(2, counting.Opens, "the file that did not open, and the one read");
+
+        await Close(first);
+        Assert.AreEqual(0, c.FilesHeld);
+        Assert.AreEqual(Status.Success, await Read(second), "room again");
+        Assert.AreEqual(1, c.FilesHeld);
+        await Close(second);
+
+        var deleting = await OpenAsync(c, tree, "a.txt", Access.FileReadData | Access.Delete, options: CreateOptions.DeleteOnClose);
+        Assert.AreEqual(1, c.FilesHeld);
+        await Close(deleting);
+        Assert.AreEqual(0, c.FilesHeld, "a file deleted as it closes");
+        Assert.IsFalse(File.Exists(Path.Combine(dir, "a.txt")));
+
+        await OpenAsync(c, tree, "b.txt", Access.FileReadData);
+        Assert.AreEqual(1, c.FilesHeld);
+        Assert.IsTrue(await server.RemoveShareAsync("data"));
+        Assert.AreEqual(0, c.FilesHeld, "its share removed");
+    }
+
+    /// <summary>
+    /// An open for a file's attributes that reads has its file opened then, which can take a while. A CLOSE of the open
+    /// meanwhile waits for the read and closes the file. Its share removed meanwhile, the open is closed with nothing to
+    /// close yet: the read is answered STATUS_FILE_CLOSED and closes the file it opened. Either way the file is closed,
+    /// once, and counts no more.
+    /// </summary>
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task AFileOpenedAtAReadIsClosedWhateverEndsItsOpenMeanwhile(bool shareRemoved)
+    {
+        var dir = Dir();
+        await File.WriteAllTextAsync(Path.Combine(dir, "f.txt"), "hello");
+        var fs = new HeldFileSystem(dir);
+        var server = Track(SmbServer.Start(new SmbServerOptions { EndPoint = new(System.Net.IPAddress.Loopback, 0) }, [new SmbShare("data", fs)]));
+        var c = Connection(server);
+        server.Connections.TryAdd(c, 0);
+        var tree = TreeIdOf(await HandleAsync(c, Head(Command.TreeConnect), TreeConnectSeg("data")));
+        var fileId = await OpenAsync(c, tree, "f.txt", 0x80);
+        var patience = TimeSpan.FromSeconds(10);
+
+        fs.Hold("f.txt", HeldCall.Open);
+        var read = new byte[48];
+        Wire.Put32(read, 4, 5);
+        fileId.CopyTo(read, 16);
+        var reading = c.ReadAsync(read, None).AsTask();
+        await fs.Reached("f.txt", HeldCall.Open).WaitAsync(patience);
+        Assert.AreEqual(1, c.FilesHeld, "counted while it opens");
+
+        Task<(uint Status, Reply Reply)>? closing = null;
+        if (shareRemoved)
+        {
+            Assert.IsTrue(await server.RemoveShareAsync("data").AsTask().WaitAsync(patience));
+        }
+        else
+        {
+            closing = c.CloseAsync(SmbTestClient.CloseBody(fileId), None).AsTask();
+            Assert.IsNull(c.FindOpen(FileId.Read(fileId)), "the CLOSE took the open out of the table");
+            Assert.IsFalse(closing.IsCompleted, "and waits for the read");
+        }
+
+        fs.Release("f.txt", HeldCall.Open);
+        var (status, reply) = await reading.WaitAsync(patience);
+        reply.Dispose();
+        Assert.AreEqual(shareRemoved ? Status.FileClosed : Status.Success, status, "the read");
+        if (closing is not null)
+        {
+            var (closed, closeReply) = await closing.WaitAsync(patience);
+            closeReply.Dispose();
+            Assert.AreEqual(Status.Success, closed, "the CLOSE");
+        }
+
+        Assert.AreEqual(1, fs.Closed, "the file opened at the read");
+        Assert.AreEqual(0, c.FilesHeld);
+    }
+
     /// <summary>A file system that doesn't know its space shows a large volume, not an empty one, which a client takes for full.</summary>
     [TestMethod]
     public async Task UnknownSpaceIsALargeVolumeNotAFullOne()
@@ -460,6 +643,9 @@ public class ShareBehaviourTests
 
         public int Stats => _stats;
 
+        /// <summary>A path whose file does not open: another program holds it.</summary>
+        public string? RefusesToOpen { get; init; }
+
         public bool CaseInsensitive => inner.CaseInsensitive;
 
         public ValueTask<SmbEntry?> StatAsync(string path, CancellationToken cancellationToken)
@@ -482,7 +668,9 @@ public class ShareBehaviourTests
         public ValueTask<ISmbFile> OpenAsync(string path, SmbOpenMode mode, CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref _opens);
-            return inner.OpenAsync(path, mode, cancellationToken);
+            return path == RefusesToOpen
+                ? throw new SmbFileSystemException(SmbFileSystemError.SharingViolation, $"{path} is in use")
+                : inner.OpenAsync(path, mode, cancellationToken);
         }
 
         public ValueTask CreateDirectoryAsync(string path, CancellationToken cancellationToken) => inner.CreateDirectoryAsync(path, cancellationToken);

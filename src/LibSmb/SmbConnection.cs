@@ -37,9 +37,6 @@ internal sealed partial class SmbConnection
     /// </summary>
     private const int SmallRepliesInARow = 8;
 
-    /// <summary>The most opens a connection may hold, so a client that never closes cannot use up the backend's handles.</summary>
-    internal const int MaxOpenFiles = 16384;
-
     private readonly SmbServer _server;
     private readonly Socket? _socket;
 
@@ -53,6 +50,13 @@ internal sealed partial class SmbConnection
     private readonly ConcurrentDictionary<uint, Tree> _trees = new();
     private readonly Dictionary<FileId, OpenFile> _opens = [];
     private readonly Lock _opensGate = new();
+
+    /// <summary>
+    /// How many files the connection holds open in the file system (<see cref="SmbServerOptions.MaxOpenFiles"/>): those
+    /// of the opens in its table, and those being opened for one (<see cref="TryHoldFile"/>). Under
+    /// <see cref="_opensGate"/>.
+    /// </summary>
+    private int _filesHeld;
 
     /// <summary>One per request worked on at once: a request's <see cref="Place"/>, taken before its first call of the file system.</summary>
     private readonly SemaphoreSlim _slots;
@@ -672,25 +676,91 @@ internal sealed partial class SmbConnection
 
     // ----- the handle table -----
 
-    internal OpenFile AddOpen(Func<FileId, OpenFile> create)
+    /// <summary>
+    /// An open enters the table, under a FileId of its own. A file it holds in the file system counts among the
+    /// connection's from here on, unless it was counted already (<paramref name="fileCounted"/>: by the CREATE that
+    /// opened it, <see cref="TryHoldFile"/>).
+    /// </summary>
+    internal OpenFile AddOpen(Func<FileId, OpenFile> create, bool fileCounted = false)
     {
         lock (_opensGate)
         {
             var id = new FileId(++_nextFileId, _nextFileId);
             var open = create(id);
             _opens[id] = open;
+            if (open.File is not null && !fileCounted)
+            {
+                _filesHeld++;
+            }
+
             return open;
         }
     }
 
-    internal int OpenCount
+    /// <summary>How many files the connection holds open in the file system now (for the tests).</summary>
+    internal int FilesHeld
     {
         get
         {
             lock (_opensGate)
             {
-                return _opens.Count;
+                return _filesHeld;
             }
+        }
+    }
+
+    /// <summary>
+    /// Counts a file about to be opened in the file system among those the connection holds open there, before it is
+    /// opened: false, and not counted, when the connection holds as many as it may
+    /// (<see cref="SmbServerOptions.MaxOpenFiles"/>). The file counts until the open it goes to leaves the table; one
+    /// that did not open after all is counted out again at once (<see cref="ReleaseFile"/>).
+    /// </summary>
+    private bool TryHoldFile()
+    {
+        lock (_opensGate)
+        {
+            if (_filesHeld >= _server.Options.MaxOpenFiles)
+            {
+                return false;
+            }
+
+            _filesHeld++;
+            return true;
+        }
+    }
+
+    /// <summary>Counts out a file <see cref="TryHoldFile"/> counted, which did not open.</summary>
+    private void ReleaseFile()
+    {
+        lock (_opensGate)
+        {
+            _filesHeld--;
+        }
+    }
+
+    /// <summary>
+    /// Gives an open that held no file the one just opened for it and counted (<see cref="TryHoldFile"/>). An open that
+    /// left the table meanwhile takes it all the same, and it counts no more: the CLOSE that took the open out waits
+    /// for this request's turn, and closes the file. False, with nothing given and the file counted out, when the open
+    /// was closed meanwhile, with its share: the caller closes the file.
+    /// </summary>
+    private bool GiveFile(OpenFile open, ISmbFile file)
+    {
+        lock (_opensGate)
+        {
+            if (open.Closed)
+            {
+                _filesHeld--;
+                return false;
+            }
+
+            open.File = file;
+            if (!_opens.ContainsKey(open.Id))
+            {
+                _filesHeld--;
+            }
+
+            return true;
         }
     }
 
@@ -703,11 +773,22 @@ internal sealed partial class SmbConnection
         }
     }
 
+    /// <summary>An open leaves the table, for the caller to close: the file it holds counts no more.</summary>
     internal OpenFile? RemoveOpen(FileId id)
     {
         lock (_opensGate)
         {
-            return _opens.Remove(id, out var open) ? open : null;
+            if (!_opens.Remove(id, out var open))
+            {
+                return null;
+            }
+
+            if (open.File is not null)
+            {
+                _filesHeld--;
+            }
+
+            return open;
         }
     }
 
@@ -720,13 +801,19 @@ internal sealed partial class SmbConnection
             foreach (var open in closing)
             {
                 _opens.Remove(open.Id);
+
+                // closed from here on: a request still waiting for its turn on it is answered STATUS_FILE_CLOSED, and a
+                // READ opening a file for it now does not give it one (GiveFile), so what it holds below is all it had
+                open.Closed = true;
+                if (open.File is not null)
+                {
+                    _filesHeld--;
+                }
             }
         }
 
         foreach (var open in closing)
         {
-            // a request still waiting for its turn on it is answered STATUS_FILE_CLOSED
-            open.Closed = true;
             if (open.File is { } file)
             {
                 try

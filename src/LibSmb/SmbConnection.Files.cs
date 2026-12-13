@@ -27,11 +27,6 @@ internal sealed partial class SmbConnection
             return (shareStatus, Reply.Error());
         }
 
-        if (OpenCount >= MaxOpenFiles)
-        {
-            return (Status.InsufficientResources, Reply.Error());
-        }
-
         var (desiredAccess, disposition, options, path, appleQuery) = ParseCreate(request.Span);
         var deleteOnClose = (options & CreateOptions.DeleteOnClose) != 0;
         var fs = share.FileSystem;
@@ -122,7 +117,26 @@ internal sealed partial class SmbConnection
             }
             else
             {
-                var file = await fs.OpenAsync(path, mode, ct).ConfigureAwait(false);
+                // A file held open in the file system, of which a connection holds only so many at once. The opens above
+                // hold nothing there, and are not counted: a program that lists a tree may hold tens of thousands of its
+                // directories open at once, which no limit of files is to stop.
+                if (!TryHoldFile())
+                {
+                    Logger.LogDebug("smb: {Remote}: {Path} of {Share} not opened: the connection holds {Most} files open already (MaxOpenFiles)", Remote, path, share.Name, _server.Options.MaxOpenFiles);
+                    return (Status.TooManyOpenedFiles, Reply.Error());
+                }
+
+                ISmbFile file;
+                try
+                {
+                    file = await fs.OpenAsync(path, mode, ct).ConfigureAwait(false);
+                }
+                catch
+                {
+                    ReleaseFile();
+                    throw;
+                }
+
                 action = !exists ? CreateAction.Created : (mode & SmbOpenMode.Truncate) != 0 ? CreateAction.Overwritten : CreateAction.Opened;
                 open = id => new OpenFile(id, share, path, file, isDirectory: false, canWrite: (mode & SmbOpenMode.Write) != 0);
             }
@@ -132,12 +146,14 @@ internal sealed partial class SmbConnection
             return (Errors.StatusOf(ex), Reply.Error());
         }
 
-        var opened = AddOpen(id =>
-        {
-            var made = open(id);
-            made.DeleteOnClose = deleteOnClose;
-            return made;
-        });
+        var opened = AddOpen(
+            id =>
+            {
+                var made = open(id);
+                made.DeleteOnClose = deleteOnClose;
+                return made;
+            },
+            fileCounted: true);
         Logger.LogTrace("smb: {Remote}: {Path} of {Share} opened as {FileId} (access {Access:X8}, disposition {Disposition}, options {Options:X8})", Remote, path, share.Name, opened.Id.Volatile, desiredAccess, disposition, options);
         try
         {
@@ -367,7 +383,12 @@ internal sealed partial class SmbConnection
         {
             // the buffer for the data only now, with the turn in hand: a READ that waits for it holds none
             reply = await ReadReplyAsync((int)length, place, ct).ConfigureAwait(false);
-            var file = await open.FileToReadAsync(ct).ConfigureAwait(false);
+            var (opened, file) = await FileToReadAsync(open, ct).ConfigureAwait(false);
+            if (file is null)
+            {
+                return (opened, Reply.Error());
+            }
+
             var target = reply.Buffer.AsMemory(Reply.Headroom + Smb2.HeaderSize + ReadResponseFixed, (int)length);
             var read = 0;
             while (read < target.Length)
@@ -406,6 +427,46 @@ internal sealed partial class SmbConnection
             reply?.Dispose();
             open.Gate.Release();
         }
+    }
+
+    /// <summary>
+    /// The file an open reads from. An open that asked for no access to the data and reads all the same (some clients do)
+    /// held nothing open in the file system until now: its file is opened here, and is one more of those the connection
+    /// holds open there, so it is refused when the connection holds as many as it may. Called under
+    /// <see cref="OpenFile.Gate"/>.
+    /// </summary>
+    private async ValueTask<(uint Status, ISmbFile? File)> FileToReadAsync(OpenFile open, CancellationToken ct)
+    {
+        if (open.File is { } held)
+        {
+            return (Status.Success, held);
+        }
+
+        if (!TryHoldFile())
+        {
+            Logger.LogDebug("smb: {Remote}: {Path} of {Share} not opened to read: the connection holds {Most} files open already (MaxOpenFiles)", Remote, open.Path, open.Share.Name, _server.Options.MaxOpenFiles);
+            return (Status.TooManyOpenedFiles, null);
+        }
+
+        ISmbFile file;
+        try
+        {
+            file = await open.Share.FileSystem.OpenAsync(open.Path, SmbOpenMode.Read, ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            ReleaseFile();
+            throw;
+        }
+
+        if (GiveFile(open, file))
+        {
+            return (Status.Success, file);
+        }
+
+        // closed with its share while the file opened: the open never had the file, which is closed here
+        await file.DisposeAsync().ConfigureAwait(false);
+        return (Status.FileClosed, null);
     }
 
     /// <summary>

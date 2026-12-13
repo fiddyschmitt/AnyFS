@@ -28,6 +28,11 @@ dotnet add package LibSmb
   A directory that cannot be listed for another reason is answered as empty, so the Windows shell's copy goes on.
 - Apple's SMB2 extensions: macOS gets each directory entry's access, mode and Finder facts in the listing itself.
 - A lookup by name is one stat, not a listing filtered.
+- `MaxOpenFiles` (16,384 by default) is the most files one connection holds open in the file system at once; past
+  it an open is refused with STATUS_TOO_MANY_OPENED_FILES until one is closed. Only an open that holds a file there
+  counts. A directory's open holds none, nor does an open of a file for its attributes, and those are not limited: a
+  program that lists a tree may hold tens of thousands of its directories open at once. A file system whose open
+  files cost it nothing can set it to `int.MaxValue`.
 - Read-only shares, and files that are read-only themselves.
 - A file deleted as it closes, and one its client was still writing when the connection went, are ended with
   `ISmbFile.AbandonAsync`. A file system that stores a file when it closes implements it to keep nothing of the

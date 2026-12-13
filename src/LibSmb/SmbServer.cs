@@ -43,6 +43,18 @@ public sealed class SmbServerOptions
     public int MaxConcurrentRequests { get; set; } = 64;
 
     /// <summary>
+    /// The most files one connection holds open in the file system at once (16,384 unless set; at least 1), so a client
+    /// that never closes cannot use up what the file system opens them with. Past it an open is refused with
+    /// STATUS_TOO_MANY_OPENED_FILES until one is closed. Only an open that holds a file there counts
+    /// (<see cref="ISmbFileSystem.OpenAsync"/>): a directory's open holds none, and neither does an open of a file for
+    /// its attributes, to rename it or to delete it. Those are not limited: a client machine sends every program's
+    /// opens over one connection, and a program that lists a tree may hold tens of thousands of its directories open
+    /// at once (.NET's recursive listing opens every directory in a directory before it reads any of them). A file
+    /// system whose open files cost it nothing can set this to <see cref="int.MaxValue"/>.
+    /// </summary>
+    public int MaxOpenFiles { get; set; } = 16384;
+
+    /// <summary>
     /// How much the requests of one connection read and not yet worked on, and their replies not yet with the writer,
     /// may hold in memory together (64 MiB): past it, the next message is left in the socket until some of them are
     /// done. A reader that always read would let a client that never stops sending, or never reads, fill the memory. A
@@ -148,6 +160,11 @@ public sealed class SmbServer : IAsyncDisposable
         if (options.MaxConcurrentRequests < 1)
         {
             throw new ArgumentException("MaxConcurrentRequests must be at least 1", nameof(options));
+        }
+
+        if (options.MaxOpenFiles < 1)
+        {
+            throw new ArgumentException("MaxOpenFiles must be at least 1", nameof(options));
         }
 
         if (options.InterimResponseDelay < TimeSpan.Zero && options.InterimResponseDelay != Timeout.InfiniteTimeSpan)
