@@ -99,6 +99,14 @@ internal sealed class OpenFile(FileId id, SmbShare share, string path, ISmbFile?
         return stat;
     }
 
+    /// <summary>
+    /// What the open last saw of its entry (<see cref="StatAsync"/>), without asking the file system again: only an open
+    /// that never looked looks now. For what need not be fresh, a directory's own entry in its listing. Called under
+    /// <see cref="Gate"/>.
+    /// </summary>
+    public async ValueTask<(uint Attributes, long Size, DateTimeOffset? Modified, DateTimeOffset? Created, bool ReadOnly)> LastSeenAsync(CancellationToken ct)
+        => _lastSeen ?? await StatAsync(ct).ConfigureAwait(false);
+
     /// <summary>What <see cref="StatAsync"/> last found of the entry.</summary>
     private (uint Attributes, long Size, DateTimeOffset? Modified, DateTimeOffset? Created, bool ReadOnly)? _lastSeen;
 

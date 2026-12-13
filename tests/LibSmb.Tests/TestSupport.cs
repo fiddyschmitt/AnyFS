@@ -148,4 +148,10 @@ internal static class TestSupport
     }
 
     public static string NameAt(byte[] entry, int nameOffset) => Encoding.Unicode.GetString(entry, nameOffset, (int)Wire.U32(entry, 60));
+
+    /// <summary>
+    /// The names in a QUERY_DIRECTORY reply's info buffer, in its order, for a class whose names start
+    /// <paramref name="nameOffset"/> bytes into an entry (104: FileIdBothDirectoryInformation).
+    /// </summary>
+    public static List<string> Names(byte[] info, int nameOffset = 104) => [.. Entries(info).Select(e => NameAt(e.Entry, nameOffset))];
 }

@@ -14,6 +14,7 @@ internal sealed partial class SmbConnection
     /// QUERY_DIRECTORY ([MS-SMB2] 2.2.33): as many entries as fit in the client's buffer, then the rest on the calls after,
     /// then STATUS_NO_MORE_FILES. The search pattern is honoured: a client looks a child up by name with a pattern of that
     /// name (macOS does it for every entry, Windows for path resolution), which one stat answers, not a listing filtered.
+    /// A directory's listing starts with <c>.</c> and <c>..</c>, except the share's root's (<see cref="DotEntriesAsync"/>).
     /// </summary>
     internal async ValueTask<(uint Status, Reply Reply)> QueryDirectoryAsync(Memory<byte> request, CancellationToken ct, Place? place = null)
     {
@@ -46,7 +47,15 @@ internal sealed partial class SmbConnection
             }
 
             var fs = open.Share.FileSystem;
-            if (open.DirectoryEntries is null && SmbPattern.IsSingleName(pattern))
+            if (open.DirectoryEntries is null && SmbPath.IsDot(pattern))
+            {
+                // one of the two by its name: the file system is never asked for a path with "." or ".." in it
+                var dots = await DotEntriesAsync(open, ct).ConfigureAwait(false);
+                open.DirectoryEntries = [.. dots.Where(dot => dot.Name == pattern)];
+                open.DirectoryPosition = 0;
+                Logger.LogTrace("smb: QUERY_DIRECTORY {Path} by name {Name}: {Found}", open.Path, pattern, open.DirectoryEntries.Count > 0);
+            }
+            else if (open.DirectoryEntries is null && SmbPattern.IsSingleName(pattern))
             {
                 SmbEntry? entry = null;
                 try
@@ -74,7 +83,9 @@ internal sealed partial class SmbConnection
                 {
                     await foreach (var entry in fs.ListAsync(open.Path, ct).ConfigureAwait(false))
                     {
-                        if (SmbPattern.Matches(pattern, entry.Name, fs.CaseInsensitive))
+                        // "." and ".." are the server's to list (below): a file system that gives them too is not
+                        // heard, or a client would be shown them twice
+                        if (!SmbPath.IsDot(entry.Name) && SmbPattern.Matches(pattern, entry.Name, fs.CaseInsensitive))
                         {
                             entries.Add(entry);
                         }
@@ -96,6 +107,9 @@ internal sealed partial class SmbConnection
                     entries.Clear();
                 }
 
+                // first in the listing, as on a Windows volume, and there in a directory shown empty too
+                var dots = await DotEntriesAsync(open, ct).ConfigureAwait(false);
+                entries.InsertRange(0, dots.Where(dot => SmbPattern.Matches(pattern, dot.Name, fs.CaseInsensitive)));
                 open.DirectoryEntries = entries;
                 open.DirectoryPosition = 0;
                 Logger.LogTrace("smb: QUERY_DIRECTORY {Path} class {Class:X2} pattern '{Pattern}': {Count} entries", open.Path, infoClass, pattern, entries.Count);
@@ -123,6 +137,27 @@ internal sealed partial class SmbConnection
         {
             open.Gate.Release();
         }
+    }
+
+    /// <summary>
+    /// <c>.</c> and <c>..</c>, the directory itself and the one it is in, which a listing starts with in every directory
+    /// but the share's root: a Windows volume lists them so, and its root lists neither. Without them the listing of an
+    /// empty directory is no entry at all, which Windows tells a program as "file not found" (FindFirstFile). Some take
+    /// that for a failure: Python's os.scandir does, and shutil.copytree with it, at the first empty directory of a
+    /// tree. Both entries carry what the open last saw of its own directory, so they cost the file system nothing. On a
+    /// Windows volume <c>..</c> has its parent's times: here that would take a lookup on every listing, for times no
+    /// program is known to read.
+    /// </summary>
+    private static async ValueTask<SmbEntry[]> DotEntriesAsync(OpenFile open, CancellationToken ct)
+    {
+        if (open.Path.Length == 0)
+        {
+            return [];
+        }
+
+        var (_, _, modified, created, _) = await open.LastSeenAsync(ct).ConfigureAwait(false);
+        var itself = new SmbEntry(".", IsDirectory: true, Length: 0, Modified: modified ?? default, Created: created);
+        return [itself, itself with { Name = ".." }];
     }
 
     // ----- QUERY_INFO -----
@@ -358,9 +393,13 @@ internal sealed partial class SmbConnection
     {
         try
         {
-            await foreach (var _ in open.Share.FileSystem.ListAsync(open.Path, ct).ConfigureAwait(false))
+            await foreach (var entry in open.Share.FileSystem.ListAsync(open.Path, ct).ConfigureAwait(false))
             {
-                return true;
+                // "." and ".." are nothing in a directory, should a file system list them
+                if (!SmbPath.IsDot(entry.Name))
+                {
+                    return true;
+                }
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

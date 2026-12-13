@@ -37,6 +37,12 @@ internal static class SmbPath
 
     /// <summary>The last part of a path; <c>""</c> for the root.</summary>
     public static string Name(string path) => path.Length == 0 ? "" : path[(path.LastIndexOf('/') + 1)..];
+
+    /// <summary>The directory a path is in; the root's is the root.</summary>
+    public static string Parent(string path) => path.LastIndexOf('/') is var slash and >= 0 ? path[..slash] : "";
+
+    /// <summary>Whether a name is one of the two a directory lists for itself and for its parent, <c>.</c> and <c>..</c>.</summary>
+    public static bool IsDot(string name) => name is "." or "..";
 }
 
 /// <summary>The search patterns of QUERY_DIRECTORY ([MS-SMB2] 2.2.33): <c>*</c> and <c>?</c>, and their DOS forms <c>&lt;</c> and <c>&gt;</c>.</summary>

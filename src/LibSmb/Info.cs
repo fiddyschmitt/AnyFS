@@ -193,11 +193,11 @@ internal static class Info
                 Wire.Put32(e, 60, (uint)name.Length);
                 if (infoClass == FileInfoClass.IdFullDirectory)
                 {
-                    Wire.Put64(e, 72, OpenFile.PathFileId(share.Name, SmbPath.Join(directory, entry.Name)));
+                    Wire.Put64(e, 72, OpenFile.PathFileId(share.Name, Named(directory, entry.Name)));
                 }
                 else if (infoClass == FileInfoClass.IdBothDirectory)
                 {
-                    Wire.Put64(e, 96, OpenFile.PathFileId(share.Name, SmbPath.Join(directory, entry.Name)));
+                    Wire.Put64(e, 96, OpenFile.PathFileId(share.Name, Named(directory, entry.Name)));
                     if (apple)
                     {
                         Apple.ReadDirAttr(e, share.ReadOnly || IsReadOnlyFile(entry), entry.IsDirectory);
@@ -226,6 +226,17 @@ internal static class Info
 
         return (result, buffer.Count);
     }
+
+    /// <summary>
+    /// The path an entry of a directory's listing names, which its file id is of: <c>.</c> the directory itself,
+    /// <c>..</c> the directory it is in, any other name a child.
+    /// </summary>
+    private static string Named(string directory, string name) => name switch
+    {
+        "." => directory,
+        ".." => SmbPath.Parent(directory),
+        _ => SmbPath.Join(directory, name),
+    };
 
     /// <summary>The CLOSE response ([MS-SMB2] 2.2.16) with the final attributes the client asked for, and the flag saying so.</summary>
     public static void WriteCloseAttributes(Span<byte> body, uint attributes, long size, DateTimeOffset? modified, DateTimeOffset? created)

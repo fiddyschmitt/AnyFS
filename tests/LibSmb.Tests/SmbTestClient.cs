@@ -281,8 +281,11 @@ internal sealed class SmbTestClient : IAsyncDisposable
         return body;
     }
 
-    /// <summary>Every name in a directory, enumerated to the end.</summary>
-    public async Task<List<string>> ListAsync(uint treeId, string directory, string pattern = "*", byte infoClass = 0x25)
+    /// <summary>
+    /// Every name in a directory, enumerated to the end: without <c>.</c> and <c>..</c>, as a client shows a directory,
+    /// unless <paramref name="dots"/> asks for the listing as the server gave it.
+    /// </summary>
+    public async Task<List<string>> ListAsync(uint treeId, string directory, string pattern = "*", byte infoClass = 0x25, bool dots = false)
     {
         var fileId = await OpenAsync(treeId, directory, options: CreateOptions.DirectoryFile);
         var names = new List<string>();
@@ -307,7 +310,7 @@ internal sealed class SmbTestClient : IAsyncDisposable
             await CloseAsync(treeId, fileId);
         }
 
-        return names;
+        return dots ? names : [.. names.Where(name => name is not "." and not "..")];
     }
 
     /// <summary>The names in a QUERY_DIRECTORY response.</summary>

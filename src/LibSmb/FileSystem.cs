@@ -22,7 +22,10 @@ public interface ISmbFileSystem
     /// <summary>The entry at a path, or null when there is none.</summary>
     ValueTask<SmbEntry?> StatAsync(string path, CancellationToken cancellationToken);
 
-    /// <summary>A directory's entries (not <c>.</c> or <c>..</c>).</summary>
+    /// <summary>
+    /// A directory's entries, without <c>.</c> and <c>..</c>: the server lists those two itself, in every directory but
+    /// the share's root, and leaves out any that come from here.
+    /// </summary>
     IAsyncEnumerable<SmbEntry> ListAsync(string path, CancellationToken cancellationToken);
 
     /// <summary>Opens or creates a file as <paramref name="mode"/> says.</summary>

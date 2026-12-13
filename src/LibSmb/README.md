@@ -28,6 +28,10 @@ dotnet add package LibSmb
   A directory that cannot be listed for another reason is answered as empty, so the Windows shell's copy goes on.
 - Apple's SMB2 extensions: macOS gets each directory entry's access, mode and Finder facts in the listing itself.
 - A lookup by name is one stat, not a listing filtered.
+- A directory's listing starts with `.` and `..`, the directory itself and the one it is in, in every directory but
+  the share's root, as on a Windows volume. So an empty directory lists as one: with no entry at all, Windows tells a
+  program "file not found", which Python's `os.scandir` takes for a failure. The two cost the file system no call, and
+  it is not to list them itself.
 - `MaxOpenFiles` (16,384 by default) is the most files one connection holds open in the file system at once; past
   it an open is refused with STATUS_TOO_MANY_OPENED_FILES until one is closed. Only an open that holds a file there
   counts. A directory's open holds none, nor does an open of a file for its attributes, and those are not limited: a

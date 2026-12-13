@@ -6,7 +6,7 @@ using static LibSmb.Tests.TestSupport;
 namespace LibSmb.Tests;
 
 /// <summary>
-/// Apple's extensions, lookups by name, read-only shares and the files a connection holds open.
+/// Apple's extensions, lookups by name, a listing's own two entries, read-only shares and the files a connection holds open.
 /// </summary>
 [TestClass]
 public class ShareBehaviourTests
@@ -355,6 +355,161 @@ public class ShareBehaviourTests
     }
 
     /// <summary>
+    /// A directory's listing through one open of it, from the start to STATUS_NO_MORE_FILES: each entry
+    /// (FileIdBothDirectoryInformation) under its name, in the order the server gave them.
+    /// </summary>
+    private static async Task<List<(string Name, byte[] Entry)>> ListedAsync(SmbConnection c, byte[] directory, string pattern = "*")
+    {
+        var listed = new List<(string Name, byte[] Entry)>();
+        var flags = QueryDirectoryFlags.RestartScans;
+        while (true)
+        {
+            var (status, reply) = await c.QueryDirectoryAsync(QueryDirectoryBody(directory, FileInfoClass.IdBothDirectory, flags, pattern), None);
+            using (reply)
+            {
+                if (status == Status.NoMoreFiles)
+                {
+                    return listed;
+                }
+
+                Assert.AreEqual(Status.Success, status, $"listing with '{pattern}'");
+                listed.AddRange(Entries(reply.Body[8..].ToArray()).Select(e => (NameAt(e.Entry, 104), e.Entry)));
+            }
+
+            flags = 0;
+        }
+    }
+
+    /// <summary>
+    /// A directory's listing starts with "." and "..", the directory itself and the one it is in, in every directory but
+    /// the share's root, as on a Windows volume. An empty directory lists those two: with no entry at all, Windows told a
+    /// program "file not found" for it, which Python's os.scandir takes for a failure. Both carry what the directory's
+    /// open saw of it, so the file system is asked nothing more for them; each has the file id of what it names.
+    /// </summary>
+    [TestMethod]
+    public async Task AListingStartsWithTheDirectoryItselfAndItsParentExceptInTheRoot()
+    {
+        var dir = Dir();
+        Directory.CreateDirectory(Path.Combine(dir, "sub", "empty"));
+        await File.WriteAllTextAsync(Path.Combine(dir, "sub", "a.txt"), "a");
+        var written = new DateTimeOffset(2021, 3, 4, 5, 6, 7, TimeSpan.Zero);
+        Directory.SetLastWriteTimeUtc(Path.Combine(dir, "sub"), written.UtcDateTime);
+        var counting = new CountingFileSystem(new LocalFileSystem(dir));
+        var server = Track(SmbServer.Start(new SmbServerOptions { EndPoint = new(System.Net.IPAddress.Loopback, 0) }, [new SmbShare("data", counting)]));
+        var c = Connection(server);
+        var tree = TreeIdOf(await HandleAsync(c, Head(Command.TreeConnect), TreeConnectSeg("data")));
+
+        var sub = await OpenAsync(c, tree, "sub", options: CreateOptions.DirectoryFile);
+        var (lists, stats) = (counting.Lists, counting.Stats);
+        var listed = await ListedAsync(c, sub);
+        CollectionAssert.AreEqual(new[] { ".", ".." }, listed.Take(2).Select(l => l.Name).ToList(), "the first two");
+        CollectionAssert.AreEquivalent(new[] { "a.txt", "empty" }, listed.Skip(2).Select(l => l.Name).ToList(), "then what is in it");
+        Assert.AreEqual(lists + 1, counting.Lists);
+        Assert.AreEqual(stats, counting.Stats, "the two entries cost the file system a lookup");
+        foreach (var (name, names) in new[] { (".", "sub"), ("..", "") })
+        {
+            var e = listed.Single(l => l.Name == name).Entry;
+            Assert.AreEqual(FileAttribute.Directory, Wire.U32(e, 56), $"{name}: attributes");
+            Assert.AreEqual(0ul, Wire.U64(e, 40), $"{name}: EndOfFile");
+            Assert.AreEqual(Wire.FileTime(written), Wire.U64(e, 24), $"{name}: the last write time, the directory's own");
+            Assert.AreEqual(OpenFile.PathFileId("data", names), Wire.U64(e, 96), $"{name}: the file id of what it names");
+        }
+
+        var empty = await OpenAsync(c, tree, "sub/empty", options: CreateOptions.DirectoryFile);
+        listed = await ListedAsync(c, empty);
+        CollectionAssert.AreEqual(new[] { ".", ".." }, listed.Select(l => l.Name).ToList(), "an empty directory");
+        Assert.AreEqual(OpenFile.PathFileId("data", "sub/empty"), Wire.U64(listed[0].Entry, 96));
+        Assert.AreEqual(OpenFile.PathFileId("data", "sub"), Wire.U64(listed[1].Entry, 96));
+
+        var root = await OpenAsync(c, tree, "", options: CreateOptions.DirectoryFile);
+        CollectionAssert.AreEqual(new[] { "sub" }, (await ListedAsync(c, root)).Select(l => l.Name).ToList(), "the share's root lists neither");
+
+        var bareServer = Track(Server(Dir()));
+        var bare = Connection(bareServer);
+        Assert.IsEmpty(await ListedAsync(bare, DirHandle(bare, bareServer, "")), "nor does an empty root");
+    }
+
+    /// <summary>
+    /// "." and ".." are entries like the others to a search pattern: every wildcard that matches their names finds them,
+    /// and each can be looked up by its name, which the file system is never asked for. Asked for one entry (Windows'
+    /// FindFirstFile), a listing gives "." and carries on from "..".
+    /// </summary>
+    [TestMethod]
+    public async Task DotAndDotDotFollowTheSearchPattern()
+    {
+        var dir = Dir();
+        Directory.CreateDirectory(Path.Combine(dir, "sub"));
+        foreach (var name in new[] { "a.txt", ".hidden" })
+        {
+            await File.WriteAllTextAsync(Path.Combine(dir, "sub", name), "x");
+        }
+
+        var counting = new CountingFileSystem(new LocalFileSystem(dir));
+        var server = Track(SmbServer.Start(new SmbServerOptions { EndPoint = new(System.Net.IPAddress.Loopback, 0) }, [new SmbShare("data", counting)]));
+        var c = Connection(server);
+        var tree = TreeIdOf(await HandleAsync(c, Head(Command.TreeConnect), TreeConnectSeg("data")));
+        var sub = await OpenAsync(c, tree, "sub", options: CreateOptions.DirectoryFile);
+        var root = await OpenAsync(c, tree, "", options: CreateOptions.DirectoryFile);
+
+        async Task<List<string>> Find(byte[] directory, string pattern) => [.. (await ListedAsync(c, directory, pattern)).Select(l => l.Name)];
+
+        CollectionAssert.AreEquivalent(new[] { ".", "..", ".hidden", "a.txt" }, await Find(sub, "*"));
+        CollectionAssert.AreEquivalent(new[] { ".", "..", ".hidden", "a.txt" }, await Find(sub, ""), "no pattern is every entry");
+        CollectionAssert.AreEquivalent(new[] { ".", "..", ".hidden" }, await Find(sub, ".*"));
+        CollectionAssert.AreEqual(new[] { "a.txt" }, await Find(sub, "*.txt"), "a pattern neither name matches");
+        CollectionAssert.AreEqual(new[] { "a.txt" }, await Find(sub, "a.txt"), "a lookup by another name");
+        CollectionAssert.AreEqual(new[] { "." }, await Find(sub, "."), "a lookup of the directory itself");
+        CollectionAssert.AreEqual(new[] { ".." }, await Find(sub, ".."), "a lookup of its parent");
+        Assert.IsEmpty(await Find(root, "."), "the root has no such entry");
+        Assert.IsEmpty(await Find(root, ".."), "the root has no such entry");
+        CollectionAssert.AreEqual(new[] { "sub" }, await Find(root, "*"));
+        Assert.IsFalse(counting.Asked.Any(path => path.Split('/').Any(part => part is "." or "..")), $"the file system was asked for a path with one of them in it: {string.Join(", ", counting.Asked)}");
+
+        var (status, reply) = await c.QueryDirectoryAsync(QueryDirectoryBody(sub, FileInfoClass.IdBothDirectory, QueryDirectoryFlags.RestartScans | QueryDirectoryFlags.ReturnSingleEntry, "*"), None);
+        using (reply)
+        {
+            Assert.AreEqual(Status.Success, status);
+            CollectionAssert.AreEqual(new[] { "." }, Names(reply.Body[8..].ToArray()), "one entry asked for");
+        }
+
+        (status, reply) = await c.QueryDirectoryAsync(QueryDirectoryBody(sub, FileInfoClass.IdBothDirectory, pattern: "*"), None);
+        using (reply)
+        {
+            Assert.AreEqual(Status.Success, status);
+            var rest = Names(reply.Body[8..].ToArray());
+            Assert.AreEqual("..", rest[0], "the rest starts where the one ended");
+            CollectionAssert.AreEquivalent(new[] { "..", ".hidden", "a.txt" }, rest);
+        }
+    }
+
+    /// <summary>
+    /// "." and ".." are the server's to list. A file system that lists them too (one made over a listing that has them)
+    /// is not heard: a client is shown each once, the root still neither, and they are nothing in a directory, so one
+    /// with only those can be marked for deletion.
+    /// </summary>
+    [TestMethod]
+    public async Task DotEntriesAFileSystemListsItselfAreLeftOut()
+    {
+        var dir = Dir();
+        Directory.CreateDirectory(Path.Combine(dir, "sub"));
+        Directory.CreateDirectory(Path.Combine(dir, "none"));
+        await File.WriteAllTextAsync(Path.Combine(dir, "sub", "a.txt"), "a");
+        var server = Track(SmbServer.Start(new SmbServerOptions { EndPoint = new(System.Net.IPAddress.Loopback, 0) }, [new SmbShare("data", new CountingFileSystem(new LocalFileSystem(dir)) { ListsDots = true })]));
+        var c = Connection(server);
+        var tree = TreeIdOf(await HandleAsync(c, Head(Command.TreeConnect), TreeConnectSeg("data")));
+
+        var sub = await OpenAsync(c, tree, "sub", options: CreateOptions.DirectoryFile);
+        CollectionAssert.AreEqual(new[] { ".", "..", "a.txt" }, (await ListedAsync(c, sub)).Select(l => l.Name).ToList());
+        var root = await OpenAsync(c, tree, "", options: CreateOptions.DirectoryFile);
+        CollectionAssert.AreEquivalent(new[] { "none", "sub" }, (await ListedAsync(c, root)).Select(l => l.Name).ToList());
+
+        var none = await OpenAsync(c, tree, "none", Access.Delete, options: CreateOptions.DirectoryFile);
+        var (status, reply) = await c.SetInfoAsync(SmbTestClient.SetInfoBody(none, FileInfoClass.Disposition, [1]), None);
+        reply.Dispose();
+        Assert.AreEqual(Status.Success, status, "a directory with nothing but the two in it");
+    }
+
+    /// <summary>
     /// A connection holds at most MaxOpenFiles files open in the file system: past that an open is refused with
     /// STATUS_TOO_MANY_OPENED_FILES, before it reaches the file system, until one is closed. Only an open that holds a
     /// file there counts. A directory's open holds none, nor does an open of a file for its attributes, and there may be
@@ -577,17 +732,19 @@ public class ShareBehaviourTests
         var tree = TreeIdOf(await HandleAsync(c, Head(Command.TreeConnect), TreeConnectSeg("data")));
         Assert.AreEqual(Status.HostUnreachable, StatusOf(await HandleAsync(c, Head(Command.Create, tree), CreateSeg("remote/a.txt"))), "an open");
 
-        async Task<uint> Query(string folder, string pattern)
+        async Task<(uint Status, List<string> Names)> Query(string folder, string pattern)
         {
             var (status, reply) = await c.QueryDirectoryAsync(QueryDirectoryBody(DirHandle(c, server, folder), FileInfoClass.IdBothDirectory, 0x01, pattern), None);
-            reply.Dispose();
-            return status;
+            using (reply)
+            {
+                return (status, status == Status.Success ? Names(reply.Body[8..].ToArray()) : []);
+            }
         }
 
-        Assert.AreEqual(Status.HostUnreachable, await Query("remote", "*"), "a listing");
-        Assert.AreEqual(Status.HostUnreachable, await Query("remote", "a.txt"), "a lookup by name");
-        Assert.AreEqual(Status.NoMoreFiles, await Query("denied", "*"), "a folder denied for another reason is shown empty, as before");
-        Assert.AreEqual(Status.Success, await Query("", "*"), "the rest carries on");
+        Assert.AreEqual(Status.HostUnreachable, (await Query("remote", "*")).Status, "a listing");
+        Assert.AreEqual(Status.HostUnreachable, (await Query("remote", "a.txt")).Status, "a lookup by name");
+        CollectionAssert.AreEqual(new[] { ".", ".." }, (await Query("denied", "*")).Names, "a folder denied for another reason is shown empty, as before: with itself and its parent, as an empty folder is");
+        Assert.AreEqual(Status.Success, (await Query("", "*")).Status, "the rest carries on");
     }
 
     /// <summary>A file system of which remote/ does not answer, beyond its own name, and denied/ cannot be listed.</summary>
@@ -635,6 +792,7 @@ public class ShareBehaviourTests
     /// <summary>A file system that counts the calls made of it.</summary>
     private sealed class CountingFileSystem(ISmbFileSystem inner) : ISmbFileSystem
     {
+        private readonly System.Collections.Concurrent.ConcurrentQueue<string> _asked = new();
         private int _lists;
         private int _stats;
         private int _opens;
@@ -642,6 +800,12 @@ public class ShareBehaviourTests
         public int Lists => _lists;
 
         public int Stats => _stats;
+
+        /// <summary>Every path it was asked to look up, list or open, in the order asked.</summary>
+        public IReadOnlyList<string> Asked => [.. _asked];
+
+        /// <summary>True: every listing starts with "." and "..", which a file system is not to list.</summary>
+        public bool ListsDots { get; init; }
 
         /// <summary>A path whose file does not open: another program holds it.</summary>
         public string? RefusesToOpen { get; init; }
@@ -651,12 +815,20 @@ public class ShareBehaviourTests
         public ValueTask<SmbEntry?> StatAsync(string path, CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref _stats);
+            _asked.Enqueue(path);
             return inner.StatAsync(path, cancellationToken);
         }
 
         public async IAsyncEnumerable<SmbEntry> ListAsync(string path, [EnumeratorCancellation] CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref _lists);
+            _asked.Enqueue(path);
+            if (ListsDots)
+            {
+                yield return new SmbEntry(".", true, 0, DateTimeOffset.UnixEpoch);
+                yield return new SmbEntry("..", true, 0, DateTimeOffset.UnixEpoch);
+            }
+
             await foreach (var entry in inner.ListAsync(path, cancellationToken))
             {
                 yield return entry;
@@ -668,6 +840,7 @@ public class ShareBehaviourTests
         public ValueTask<ISmbFile> OpenAsync(string path, SmbOpenMode mode, CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref _opens);
+            _asked.Enqueue(path);
             return path == RefusesToOpen
                 ? throw new SmbFileSystemException(SmbFileSystemError.SharingViolation, $"{path} is in use")
                 : inner.OpenAsync(path, mode, cancellationToken);

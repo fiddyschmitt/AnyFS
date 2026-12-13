@@ -220,6 +220,30 @@ public class LoopbackTests
         }
     }
 
+    /// <summary>
+    /// Over the wire, in every class of directory information: a folder's listing starts with "." and "..", an empty
+    /// folder lists those two, and the share's root lists neither.
+    /// </summary>
+    [TestMethod]
+    public async Task EveryFolderButTheRootListsItselfAndItsParentFirst()
+    {
+        var dir = Dir();
+        Directory.CreateDirectory(Path.Combine(dir, "sub", "empty"));
+        await File.WriteAllTextAsync(Path.Combine(dir, "sub", "a.txt"), "a");
+        await using var client = await SmbTestClient.SignInAsync(Serve(dir), User, Password);
+        var tree = await client.TreeConnectAsync("data");
+        foreach (var infoClass in new byte[] { 0x01, 0x02, 0x03, 0x0C, 0x25, 0x26 })
+        {
+            var names = await client.ListAsync(tree, "sub", infoClass: infoClass, dots: true);
+            CollectionAssert.AreEqual(new[] { ".", ".." }, names.Take(2).ToList(), $"class 0x{infoClass:X2}: the first two");
+            CollectionAssert.AreEquivalent(new[] { "a.txt", "empty" }, names.Skip(2).ToList(), $"class 0x{infoClass:X2}: then what is in it");
+            CollectionAssert.AreEqual(new[] { ".", ".." }, await client.ListAsync(tree, @"sub\empty", infoClass: infoClass, dots: true), $"class 0x{infoClass:X2}: an empty folder");
+            CollectionAssert.AreEqual(new[] { "sub" }, await client.ListAsync(tree, "", infoClass: infoClass, dots: true), $"class 0x{infoClass:X2}: the root");
+        }
+
+        CollectionAssert.AreEquivalent(new[] { "a.txt", "empty" }, await client.ListAsync(tree, "sub"), "what a client shows of it");
+    }
+
     [TestMethod]
     public async Task AnEmptyFileRoundTrips()
     {

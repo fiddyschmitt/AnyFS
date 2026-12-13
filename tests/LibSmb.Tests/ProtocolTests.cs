@@ -231,7 +231,7 @@ public class ProtocolTests
 
     /// <summary>
     /// A directory that cannot be listed is answered as empty, not as a failure: a generic failure makes the Windows shell's
-    /// copy give up on a whole recursive copy.
+    /// copy give up on a whole recursive copy. Empty is what an empty directory lists: itself and its parent.
     /// </summary>
     [TestMethod]
     public async Task ADirectoryThatCannotBeListedIsEmpty()
@@ -240,6 +240,13 @@ public class ProtocolTests
         var c = Connection(server);
         var fileId = DirHandle(c, server, "nope-does-not-exist");
         var (status, reply) = await c.QueryDirectoryAsync(QueryDirectoryBody(fileId, FileInfoClass.IdBothDirectory), None);
+        using (reply)
+        {
+            Assert.AreEqual(Status.Success, status);
+            CollectionAssert.AreEqual(new[] { ".", ".." }, Names(reply.Body[8..].ToArray()));
+        }
+
+        (status, reply) = await c.QueryDirectoryAsync(QueryDirectoryBody(fileId, FileInfoClass.IdBothDirectory), None);
         reply.Dispose();
         Assert.AreEqual(Status.NoMoreFiles, status);
     }
