@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text;
+using AngleSharp.Dom;
+using AngleSharp.Html.Parser;
 using AnyFS.Sources.Common;
 
 namespace AnyFS.Sources.Teams;
@@ -8,7 +10,8 @@ namespace AnyFS.Sources.Teams;
 /// <summary>
 /// A conversation as Markdown (spec 7.9): a channel post (the opening message and its replies) or a whole chat, oldest
 /// first, each message headed by who sent it and when, its HTML body converted as the SharePoint pages and Outlook bodies
-/// are (ReverseMarkdown). System activities (a member added, a call, a rename) are left out. UTF-8, no byte-order mark.
+/// are (ReverseMarkdown), with what it quotes or forwards as a quotation headed by whose it was, its subject and its
+/// cards. System activities (a member added, a call, a rename) are left out. UTF-8, no byte-order mark.
 /// A message is converted once however often its thread is named or built (<see cref="Converted"/>).
 /// </summary>
 /// <summary>A conversation's attachments' names in its attachments folder: an inline image's by its address, a shared file's by its.</summary>
@@ -26,7 +29,7 @@ internal static class TeamsText
     /// Bumped when what the Markdown files hold, or what the tree's folders are named, changes: the sizes in the listings
     /// a run before saved would no longer be the files', so they are not read back.
     /// </summary>
-    public const int Format = 2;
+    public const int Format = 3;
 
 
     // a message's Markdown body, by the message itself: a fetched page's messages are reused for every naming and build
@@ -41,9 +44,9 @@ internal static class TeamsText
     {
         var text = Start(link);
         var root = thread[0];
-        var heading = Subject(root) ?? $"{Who(root, nameOf)} · {Stamp(root.Composed, "d MMM yyyy HH:mm")}";
+        var heading = Headline(root) ?? $"{Who(root, nameOf)} · {Stamp(root.Composed, "d MMM yyyy HH:mm")}";
         text.Append("# ").Append(Clean(heading)).Append("\n\n");
-        Conversation(text, thread, nameOf, attachments ?? AttachmentNames.None);
+        Conversation(text, thread, nameOf, attachments ?? AttachmentNames.None, headed: root);
         return Encoding.UTF8.GetBytes(text.ToString());
     }
 
@@ -98,7 +101,7 @@ internal static class TeamsText
             foreach (var message in details.Pinned)
             {
                 text.Append("  - ").Append(Clean(Who(message, nameOf))).Append(", ").Append(Stamp(message.Composed, "yyyy-MM-dd HH:mm") ?? "?")
-                    .Append(Subject(message) is { } first ? $": {Clean(first)}" : "").Append('\n');
+                    .Append(Headline(message) is { } first ? $": {Clean(first)}" : "").Append('\n');
             }
         }
 
@@ -327,7 +330,7 @@ internal static class TeamsText
     /// A message as the conversation shows it: a meeting recording as what it is (its title, its length, a link to its file
     /// in the recordings folder), a transcript as where it is kept, any other as its body.
     /// </summary>
-    private static string Shown(TeamsMessage message, AttachmentNames attachments)
+    private static string Shown(TeamsMessage message, AttachmentNames attachments, Func<string?, string> nameOf)
     {
         if (message.MessageType.EndsWith("Media_CallRecording", StringComparison.OrdinalIgnoreCase))
         {
@@ -342,7 +345,7 @@ internal static class TeamsText
 
         return message.MessageType.EndsWith("Media_CallTranscript", StringComparison.OrdinalIgnoreCase)
             ? "*📝 A meeting transcript (Teams keeps it in the organiser's OneDrive).*"
-            : Linked(message, attachments);
+            : Linked(message, attachments, nameOf);
     }
 
     /// <summary>
@@ -575,11 +578,16 @@ internal static class TeamsText
     /// <summary>The thread-folder name: the time, the author and, where the opening message has text, its first line; safe for Windows.</summary>
     public static string ThreadName(TeamsMessage root, Func<string?, string> nameOf)
     {
-        var parts = new[] { Stamp(root.Composed, "yyyy-MM-dd HHmm"), Who(root, nameOf), Subject(root) }.Where(p => !string.IsNullOrWhiteSpace(p));
+        var parts = new[] { Stamp(root.Composed, "yyyy-MM-dd HHmm"), Who(root, nameOf), Headline(root) }.Where(p => !string.IsNullOrWhiteSpace(p));
         return TeamsNames.Safe(string.Join(" ", parts));
     }
 
-    private static void Conversation(StringBuilder text, IReadOnlyList<TeamsMessage> messages, Func<string?, string> nameOf, AttachmentNames attachments)
+    /// <summary>
+    /// The messages, oldest first: who and when (edited, important or urgent where it was), a subject where it has one,
+    /// the body, its cards, the files it shares and its reactions. <paramref name="headed"/> is the message whose headline
+    /// is the file's heading already (a post's opening message), not said again above its body.
+    /// </summary>
+    private static void Conversation(StringBuilder text, IReadOnlyList<TeamsMessage> messages, Func<string?, string> nameOf, AttachmentNames attachments, TeamsMessage? headed = null)
     {
         var any = false;
         foreach (var message in messages.Where(m => m.IsContent).OrderBy(m => m.Composed ?? DateTimeOffset.MinValue).ThenBy(m => m.Id, StringComparer.Ordinal))
@@ -596,8 +604,37 @@ internal static class TeamsText
                 text.Append("  ·  edited");
             }
 
+            if (message.Importance is { } importance && message.Deleted is null)
+            {
+                text.Append("  ·  ").Append(importance == "urgent" ? "urgent" : "important");
+            }
+
+            text.Append("\n\n");
+            if (message.Deleted is null)
+            {
+                // an announcement's headline, then its subject: but for the one that is the file's heading
+                var title = message.Banner ?? message.Subject;
+                foreach (var line in new[] { message.Banner, message.Subject }.OfType<string>().Distinct(StringComparer.Ordinal))
+                {
+                    if (!ReferenceEquals(message, headed) || !string.Equals(line, title, StringComparison.Ordinal))
+                    {
+                        text.Append("**").Append(Clean(line)).Append("**\n\n");
+                    }
+                }
+            }
+
             // a deleted message keeps its place in the conversation, as Teams shows it
-            text.Append("\n\n").Append(message.Deleted is null ? Shown(message, attachments) : "*This message was deleted.*").Append("\n\n");
+            var shown = message.Deleted is null ? Shown(message, attachments, nameOf) : "*This message was deleted.*";
+            if (shown.Length > 0)
+            {
+                text.Append(shown).Append("\n\n");
+            }
+
+            foreach (var card in message.Deleted is null ? message.Cards : [])
+            {
+                text.Append(card).Append("\n\n");
+            }
+
             if (message.Deleted is null && message.Files.Count > 0)
             {
                 // a shared file, linked to its copy in the attachments folder where it is there
@@ -656,10 +693,10 @@ internal static class TeamsText
     /// <summary>A message's body as Markdown: the HTML converted, or the plain text; "" when empty. Converted once per message.</summary>
     private static string Body(TeamsMessage message) => Converted.GetValue(message, Convert);
 
-    /// <summary>The body with each inline image read into the attachments folder pointing at its copy there.</summary>
-    private static string Linked(TeamsMessage message, AttachmentNames attachments)
+    /// <summary>The body with each inline image read into the attachments folder pointing at its copy there, and whoever a forwarded message is from named.</summary>
+    private static string Linked(TeamsMessage message, AttachmentNames attachments, Func<string?, string> nameOf)
     {
-        var body = Body(message);
+        var body = Named(Body(message), nameOf);
         foreach (var src in message.Images)
         {
             if (attachments.Images.TryGetValue(src, out var name))
@@ -677,7 +714,8 @@ internal static class TeamsText
 
     private static string Convert(TeamsMessage message)
     {
-        if (string.IsNullOrWhiteSpace(message.Html))
+        // a card message's markup holds its card and nothing to read: the card is shown (TeamsCards)
+        if (string.IsNullOrWhiteSpace(message.Html) || message.MessageType.EndsWith("Media_Card", StringComparison.OrdinalIgnoreCase))
         {
             return "";
         }
@@ -687,14 +725,109 @@ internal static class TeamsText
             return message.Html.Trim();
         }
 
-        return HtmlMarkdown.Convert(message.Html).Trim();
+        return message.Html.Contains("schema.skype.com/Reply", StringComparison.OrdinalIgnoreCase) || message.Html.Contains("schema.skype.com/Forward", StringComparison.OrdinalIgnoreCase)
+            ? Quoting(message)
+            : HtmlMarkdown.Convert(message.Html).Trim();
     }
 
-    /// <summary>The first line of the opening message's text, cut at 80; null when it has none (an image-only post).</summary>
-    private static string? Subject(TeamsMessage root)
+    // stands in a converted body for " from <name>" of whoever a forwarded message is from: the names are learned after a
+    // message is converted, so the body keeps the mri between two of these and each build names it (Named)
+    private const char NameMark = '\u0001';
+
+    /// <summary>
+    /// A message that quotes or forwards another, as Teams writes them (the sandbox, December 2026). A quotation is a
+    /// <c>blockquote</c> of type Reply holding the author's name, the time (a <c>span</c>'s <c>itemid</c>, in milliseconds)
+    /// and the start of the message quoted: shown as "name, time:" above that start. A forwarded message is a
+    /// <c>blockquote</c> of type Forward holding the whole message, and who wrote it and when are the message's
+    /// <see cref="TeamsMessage.Forwards"/>, in order: shown as "Forwarded message from name, sent time:" above it. What the
+    /// sender wrote around them is converted as any message is.
+    /// </summary>
+    private static string Quoting(TeamsMessage message) => HtmlMarkdown.Deep(() =>
     {
-        var firstLine = Body(root).Replace("\r", "", StringComparison.Ordinal)
-            .Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l.Trim().TrimStart('#', '*', '>', ' ')).FirstOrDefault(l => l.Length > 0);
+        var document = new HtmlParser().ParseDocument($"<body>{message.Html}</body>");
+        var forwarded = new List<string>();
+        foreach (var quote in document.QuerySelectorAll("blockquote").ToList())
+        {
+            var kind = quote.GetAttribute("itemtype") ?? "";
+            if (kind.EndsWith("/Reply", StringComparison.OrdinalIgnoreCase))
+            {
+                var who = quote.QuerySelector("[itemprop=mri]")?.TextContent.Trim();
+                var when = long.TryParse(quote.QuerySelector("[itemprop=time]")?.GetAttribute("itemid"), NumberStyles.None, CultureInfo.InvariantCulture, out var ms) && ms > 0
+                    ? Stamp(DateTimeOffset.FromUnixTimeMilliseconds(ms), "d MMM yyyy HH:mm")
+                    : null;
+                var preview = quote.QuerySelector("[itemprop=preview]");
+                var head = document.CreateElement("p");
+                var name = document.CreateElement("strong");
+                name.TextContent = string.IsNullOrEmpty(who) ? "Someone" : who;
+                head.AppendChild(name);
+                head.AppendChild(document.CreateTextNode(when is null ? ":" : $", {when}:"));
+                var shown = document.CreateElement("blockquote");
+                shown.AppendChild(head);
+                if (preview is not null)
+                {
+                    var start = document.CreateElement("p");
+                    start.InnerHtml = preview.InnerHtml;
+                    shown.AppendChild(start);
+                }
+
+                quote.Replace(shown);
+            }
+            else if (kind.EndsWith("/Forward", StringComparison.OrdinalIgnoreCase))
+            {
+                // converted on its own and put back as a quotation: a line the converter leaves as it is holds its place
+                var place = document.CreateElement("p");
+                place.TextContent = $"ANYFSFORWARD{forwarded.Count}X";
+                forwarded.Add(quote.InnerHtml);
+                quote.Replace(place);
+            }
+        }
+
+        var body = HtmlMarkdown.Convert(document.Body?.InnerHtml ?? "").Trim();
+        for (var i = 0; i < forwarded.Count; i++)
+        {
+            var from = i < message.Forwards.Count ? message.Forwards[i] : null;
+            var head = "*Forwarded message" + (from?.SenderMri is { } mri ? $"{NameMark}{mri}{NameMark}" : "")
+                + (from?.Sent is { } sent ? $", sent {Stamp(sent, "d MMM yyyy HH:mm")}" : "") + ":*";
+            body = body.Replace($"ANYFSFORWARD{i}X", TeamsCards.Quote($"{head}\n\n{HtmlMarkdown.Convert(forwarded[i]).Trim()}".TrimEnd()), StringComparison.Ordinal);
+        }
+
+        return body;
+    });
+
+    /// <summary>A converted body with whoever a forwarded message is from named (" from name" where the mri stood), or left out where <paramref name="nameOf"/> is null.</summary>
+    private static string Named(string body, Func<string?, string>? nameOf)
+    {
+        var at = body.IndexOf(NameMark, StringComparison.Ordinal);
+        if (at < 0)
+        {
+            return body;
+        }
+
+        var text = new StringBuilder(body.Length + 32);
+        var from = 0;
+        while (at >= 0 && body.IndexOf(NameMark, at + 1) is >= 0 and var end)
+        {
+            text.Append(body, from, at - from);
+            if (nameOf is not null)
+            {
+                text.Append(" from ").Append(Clean(nameOf(body[(at + 1)..end])));
+            }
+
+            from = end + 1;
+            at = body.IndexOf(NameMark, from);
+        }
+
+        return text.Append(body, from, body.Length - from).ToString();
+    }
+
+    /// <summary>
+    /// What a message is headed by: an announcement's headline, else its subject, else the first line of its text, cut at
+    /// 80; null when it has none (an image-only post).
+    /// </summary>
+    private static string? Headline(TeamsMessage root)
+    {
+        var firstLine = root.Banner ?? root.Subject ?? Named(Body(root), null).Replace("\r", "", StringComparison.Ordinal)
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l.Trim().TrimStart('#', '*', '>', ' ').TrimEnd('*')).FirstOrDefault(l => l.Length > 0);
         return firstLine is null ? null : firstLine.Length <= 80 ? firstLine : firstLine[..80].TrimEnd() + "…";
     }
 

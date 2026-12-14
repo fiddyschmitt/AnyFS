@@ -124,7 +124,8 @@ internal sealed class FakeTeams : ITeamsApi
     /// carries its edit time, a deleted one its deletion time and no content (as the chat service gives them).
     /// </summary>
     public TeamsMessage Post(string threadId, string fromMri, string? fromName, string html, DateTimeOffset when, string? rootId = null, string messageType = "RichText/Html",
-        DateTimeOffset? edited = null, DateTimeOffset? deleted = null, IReadOnlyList<Reaction>? reactions = null, IReadOnlyList<SharedFile>? files = null, bool pinned = false)
+        DateTimeOffset? edited = null, DateTimeOffset? deleted = null, IReadOnlyList<Reaction>? reactions = null, IReadOnlyList<SharedFile>? files = null, bool pinned = false,
+        string? subject = null, string? importance = null, IReadOnlyList<ForwardedFrom>? forwards = null, IReadOnlyList<string>? cards = null, string? banner = null)
     {
         var id = (when.ToUnixTimeMilliseconds()).ToString();
         var message = new TeamsMessage(id, rootId, rootId, fromMri, when, messageType, deleted is null ? html : null, fromName)
@@ -135,6 +136,11 @@ internal sealed class FakeTeams : ITeamsApi
             Files = files ?? [],
             Images = deleted is null ? TeamsFiles.ImagesIn(html) : [],
             Pinned = pinned,
+            Subject = subject,
+            Importance = importance,
+            Forwards = forwards ?? [],
+            Cards = cards ?? [],
+            Banner = banner,
         };
         if (!_messages.TryGetValue(threadId, out var list))
         {

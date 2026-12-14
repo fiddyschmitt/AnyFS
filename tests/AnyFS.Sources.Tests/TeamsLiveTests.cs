@@ -193,6 +193,45 @@ public class TeamsLiveTests
         StringAssert.Contains(saved, "?context=%7B%22contextType%22%3A%22chat%22%7D>) |");
     }
 
+    /// <summary>
+    /// The seeded sandbox's fuller messages: a post headed and named by its subject and sent as important, a post with an
+    /// Adaptive Card, and in the chat a quotation and a forwarded message, each under whose it was.
+    /// </summary>
+    [TestMethod]
+    [Timeout(300_000)]
+    public async Task TheSeededSubjectCardQuotationAndForwardedMessageShow()
+    {
+        var (account, _) = Env();
+        await using var source = await StartAsync(account);
+        var posts = await ListAsync(source, "AnyFS Lab/General/posts");
+        var titled = posts.FirstOrDefault(p => p.Name.EndsWith(" A post with a subject", StringComparison.Ordinal))
+            ?? throw new AssertInconclusiveException("the sandbox is not seeded with them (run TeamsSandboxSeed with ANYFS_SEED_TEAMS=1)");
+        var subject = await TextAsync(source, $"AnyFS Lab/General/posts/{titled.Name}/post.md");
+        StringAssert.Contains(subject, "\n\n# A post with a subject\n\n**");
+        StringAssert.Contains(subject, "  ·  important\n\nAn important post [anyfs-seed v2 subject]\n");
+
+        var carded = posts.First(p => p.Name.Contains("A post with a card", StringComparison.Ordinal));
+        StringAssert.Contains(await TextAsync(source, $"AnyFS Lab/General/posts/{carded.Name}/post.md"),
+            "A post with a card [anyfs-seed v2 card]\n\n> *Card:*\n>\n> **Seeded card**\n>\n> A card as an app posts one.\n>\n> - **Status**: Green\n> - **Build**: 42\n>\n> [Open the build](<https://example.com/builds/42>)\n");
+
+        string? chatMd = null;
+        foreach (var chat in await ChatFoldersAsync(source))
+        {
+            var text = await TextAsync(source, $"{chat}/chat.md");
+            if (text.Contains("[anyfs-seed v2 quote]", StringComparison.Ordinal))
+            {
+                chatMd = text;
+                break;
+            }
+        }
+
+        Assert.IsNotNull(chatMd, "the seeded chat");
+        Assert.IsTrue(chatMd.Contains("\n\n> **AnyFS tester**, ", StringComparison.OrdinalIgnoreCase), "a quotation names whose it is and when");
+        StringAssert.Contains(chatMd, ":\n>\n> A chat message, edited\n\nA reply that quotes [anyfs-seed v2 quote]\n");
+        Assert.IsTrue(chatMd.Contains("Forwarded for the seed [anyfs-seed v2 forward]\n\n> *Forwarded message from AnyFS tester, sent ", StringComparison.OrdinalIgnoreCase), "a forwarded message under whose it was");
+        StringAssert.Contains(chatMd, ":*\n>\n> A reply, edited\n");
+    }
+
     /// <summary>The seeded sandbox (TeamsSandboxSeed): its thread's and chat's reactions, edit and deletion, as Markdown.</summary>
     [TestMethod]
     [Timeout(300_000)]

@@ -72,12 +72,100 @@ public class TeamsSandboxSeed
         }
 
         await SeedSavedAsync(services, chatToken, general, chat);
+        await SeedFullerAsync(services, chatToken, session.Mri ?? throw new AssertFailedException("the session names no account"), general, chat);
 
         // what the chat service stores for them
         await ShowAsync(services, chatToken, general);
         if (chat is not null)
         {
             await ShowAsync(services, chatToken, chat);
+        }
+    }
+
+    // --- a subject, a card, a quotation, a forwarded message --------------------------------------------------------------
+
+    private const string SubjectMarker = "[anyfs-seed v2 subject]";
+    private const string CardMarker = "[anyfs-seed v2 card]";
+    private const string QuoteMarker = "[anyfs-seed v2 quote]";
+    private const string ForwardMarker = "[anyfs-seed v2 forward]";
+
+    /// <summary>
+    /// In the channel, a post with a subject sent as important and a post with an Adaptive Card beside it (as an app's
+    /// message extension posts one: the card in the message's <c>cards</c> property); in the chat, a message that quotes
+    /// the edited one (Teams' quotation: a blockquote of type Reply, and the message quoted named in <c>qtdMsgs</c>, which
+    /// the service checks and fills in) and the channel's edited reply forwarded into it (the chat service's
+    /// <c>messages/forward</c>, as Teams' Forward does). Each skipped once its marker is there.
+    /// </summary>
+    private async Task SeedFullerAsync(TeamsRest.Services services, string chatToken, string me, string channel, string? chat)
+    {
+        var posts = await MessagesAsync(services, chatToken, channel);
+        if (IdOf(posts, SubjectMarker) is null)
+        {
+            await PostAsync(services, chatToken, channel, $"<p>An important post {SubjectMarker}</p>", new JsonObject { ["subject"] = "A post with a subject", ["importance"] = "high" });
+        }
+
+        if (IdOf(posts, CardMarker) is null)
+        {
+            var card = new JsonObject
+            {
+                ["appId"] = "anyfs-seed",
+                ["cardClientId"] = Guid.NewGuid().ToString("N"),
+                ["contentType"] = "application/vnd.microsoft.card.adaptive",
+                ["content"] = new JsonObject
+                {
+                    ["type"] = "AdaptiveCard",
+                    ["version"] = "1.5",
+                    ["body"] = new JsonArray(
+                        new JsonObject { ["type"] = "TextBlock", ["text"] = "Seeded card", ["size"] = "extraLarge", ["weight"] = "bolder" },
+                        new JsonObject { ["type"] = "TextBlock", ["text"] = "A card as an app posts one.", ["wrap"] = true },
+                        new JsonObject { ["type"] = "FactSet", ["facts"] = new JsonArray(new JsonObject { ["title"] = "Status", ["value"] = "Green" }, new JsonObject { ["title"] = "Build", ["value"] = "42" }) }),
+                    ["actions"] = new JsonArray(new JsonObject { ["type"] = "Action.OpenUrl", ["title"] = "Open the build", ["url"] = "https://example.com/builds/42" }),
+                },
+            };
+            await PostAsync(services, chatToken, channel, $"<p>A post with a card {CardMarker}</p>", new JsonObject { ["cards"] = new JsonArray(card).ToJsonString() });
+        }
+
+        if (chat is null)
+        {
+            return;
+        }
+
+        var said = await MessagesAsync(services, chatToken, chat);
+        if (IdOf(said, QuoteMarker) is null && IdOf(said, "A chat message, edited") is { } quoted)
+        {
+            var html = $"<blockquote itemscope=\"\" itemtype=\"http://schema.skype.com/Reply\" itemid=\"{quoted}\"><strong itemprop=\"mri\" itemid=\"{me}\">AnyFS Tester</strong>"
+                + $"<span itemprop=\"time\" itemid=\"{quoted}\"></span><p itemprop=\"preview\">A chat message, edited</p></blockquote><p>A reply that quotes {QuoteMarker}</p>";
+            await PostAsync(services, chatToken, chat, html, new JsonObject
+            {
+                ["importance"] = "",
+                ["links"] = "[]",
+                ["mentions"] = "[]",
+                ["files"] = "[]",
+                ["formatVariant"] = "TEAMS",
+                ["qtdMsgs"] = new JsonArray(new JsonObject { ["messageId"] = quoted, ["sender"] = me, ["time"] = long.Parse(quoted, System.Globalization.CultureInfo.InvariantCulture) }).ToJsonString(),
+            });
+        }
+
+        if (IdOf(said, ForwardMarker) is null && IdOf(posts, "A reply, edited") is { } reply)
+        {
+            var forward = new JsonObject
+            {
+                ["targetThreadIds"] = new JsonArray(chat),
+                ["messageIds"] = new JsonArray(reply),
+                ["templateId"] = "basic_forward_message_template",
+                ["additionalMessage"] = new JsonObject
+                {
+                    ["clientmessageid"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    ["content"] = $"<p>Forwarded for the seed {ForwardMarker}</p>",
+                    ["messagetype"] = "RichText/Html",
+                    ["contenttype"] = "text",
+                    ["imdisplayname"] = "",
+                    ["properties"] = new JsonObject { ["importance"] = "", ["subject"] = "" },
+                },
+            };
+            var (status, answer) = await SendAsync(HttpMethod.Post, $"{Messages(services, channel)}/forward", $"Bearer {chatToken}", forward);
+            Log($"forward {reply}: {status} {Trim(answer)}");
+            Assert.AreEqual(200, status, answer);
         }
     }
 
@@ -423,7 +511,7 @@ public class TeamsSandboxSeed
             Log($"{m?["id"]} {m?["messagetype"]} root {m?["rootMessageId"] ?? m?["rootmessageid"]} edited {m?["skypeeditedid"]} content {Trim(m?["content"]?.ToString(), 120)}");
             foreach (var (key, value) in props ?? [])
             {
-                if (key is "emotions" or "edittime" or "deletetime" or "files" or "cards" or "mentions" or "annotationsSummary")
+                if (key is "emotions" or "edittime" or "deletetime" or "files" or "cards" or "mentions" or "annotationsSummary" or "subject" or "importance" or "qtdMsgs" or "originalMessageContext")
                 {
                     Log($"    {key}: {Trim(value?.ToJsonString(), 500)}");
                 }

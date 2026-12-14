@@ -283,12 +283,30 @@ internal sealed record TeamsMessage(
     /// <summary>Pinned in its conversation (<c>properties.pinned</c>).</summary>
     public bool Pinned { get; init; }
 
+    /// <summary>Its subject, where it was given one (<c>properties.subject</c>: a channel post's title).</summary>
+    public string? Subject { get; init; }
+
+    /// <summary>"high" or "urgent" where it was sent as important or urgent (<c>properties.importance</c>); null for any other.</summary>
+    public string? Importance { get; init; }
+
+    /// <summary>The messages it forwards (<c>properties.originalMessageContext</c>, and <c>…1</c>, <c>…2</c> for more), in the order its content quotes them.</summary>
+    public IReadOnlyList<ForwardedFrom> Forwards { get; init; } = [];
+
+    /// <summary>Its cards (<c>properties.cards</c>, a card message's own), each as Markdown (<see cref="TeamsCards"/>); empty when none.</summary>
+    public IReadOnlyList<string> Cards { get; init; } = [];
+
+    /// <summary>An announcement's headline (its banner card's title); null for any other message.</summary>
+    public string? Banner { get; init; }
+
     /// <summary>A real message people wrote, not a system activity (member added, call ended, channel renamed).</summary>
     public bool IsContent => MessageType.StartsWith("RichText", StringComparison.OrdinalIgnoreCase) || MessageType.Equals("Text", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Its place in its thread: a reply points at its root, a root at itself (or carries none).</summary>
     public string ThreadId => string.IsNullOrEmpty(RootId) ? Id : RootId!;
 }
+
+/// <summary>A message another forwards: who wrote it (an mri) and when, as the forwarding message's <c>originalMessageContext</c> says.</summary>
+internal sealed record ForwardedFrom(string? SenderMri, DateTimeOffset? Sent);
 
 /// <summary>A reaction on a message: its key (like, heart, laugh, surprised, sad, angry, or an emoji named by its code point, <c>1f600_grinningface</c>) and who reacted.</summary>
 internal sealed record Reaction(string Key, IReadOnlyList<string> Mris);

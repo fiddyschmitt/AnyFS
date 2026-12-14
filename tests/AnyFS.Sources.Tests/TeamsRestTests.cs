@@ -956,6 +956,40 @@ public class TeamsRestTests
         Assert.IsNull(people["8:orgid:kim"].Email);
     }
 
+    // messages as the sandbox's chat service keeps them (December 2026): a forward (its context an object, a second one
+    // a JSON string), a subject and an importance, a card beside a message (a JSON string of the list), an announcement
+    // (its banner a card), and a card message (its card base64 in its markup: put in by the test)
+    private const string Fuller = """
+        {"messages":[
+          {"id":"5","messagetype":"RichText/Media_Card","composetime":"2026-12-14T11:05:00.000Z","content":"<URIObject type=\"SWIFT.1\"><Swift b64=\"SWIFT\"/></URIObject>","properties":{}},
+          {"id":"4","messagetype":"RichText/Html","composetime":"2026-12-14T11:04:00.000Z","content":"<p>Come along</p>","properties":{"subject":" On Friday ","importance":"",
+            "cards":[{"appId":"announcement-card","cardClientId":"a1","contentType":"application/vnd.microsoft.teams.messaging-announcementBanner","content":{"title":"Town hall","cardImageType":"colorTheme","cardImageDetails":{"colorTheme":"periwinkleBlue"}}}]}},
+          {"id":"3","messagetype":"RichText/Html","composetime":"2026-12-14T11:03:00.000Z","content":"<p>A post with a card</p>","properties":{"cards":"[{\"appId\":\"anyfs-seed\",\"cardClientId\":\"c1\",\"content\":{\"type\":\"AdaptiveCard\",\"body\":[{\"size\":\"extraLarge\",\"text\":\"Seeded card\",\"weight\":\"bolder\",\"type\":\"TextBlock\"},{\"facts\":[{\"title\":\"Status\",\"value\":\"Green\"}],\"type\":\"FactSet\"}],\"actions\":[{\"url\":\"https://example.com/builds/42\",\"title\":\"Open the build\",\"type\":\"Action.OpenUrl\"}],\"version\":\"1.5\"},\"contentType\":\"application/vnd.microsoft.card.adaptive\"}]"}},
+          {"id":"2","messagetype":"RichText/Html","composetime":"2026-12-14T11:02:00.000Z","content":"<p>An important post</p>","properties":{"subject":"A post with a subject","importance":"High"}},
+          {"id":"1","messagetype":"RichText/Html","composetime":"2026-12-14T11:01:00.000Z","content":"<p>Forwarded</p>\n<blockquote itemtype=\"http://schema.skype.com/Forward\">\n<p>A reply, edited</p>\n</blockquote>",
+            "properties":{"forwardTemplateId":"basic_forward_message_template","importance":"normal",
+              "originalMessageContext":{"originalSender":"8:orgid:jane","originalSentTime":"2026-10-29T11:35:19.949Z","messageId":1793273719949,"originalThreadId":"19:general","threadType":"space","messageType":"RichText/Html"},
+              "originalMessageContext1":"{\"originalSender\":\"8:orgid:john\",\"originalSentTime\":\"2026-10-30T00:00:00Z\"}"}}
+        ],"_metadata":{}}
+        """;
+
+    [TestMethod]
+    public async Task AMessagesSubjectImportanceForwardsAndCardsAreRead()
+    {
+        var swift = Convert.ToBase64String("""{"type":"message/card","attachments":[{"contentType":"application/vnd.microsoft.card.hero","content":{"title":"Hello","text":"<p>From a <b>bot</b></p>","buttons":[{"type":"openUrl","title":"Docs","value":"https://example.com/docs"}]}}]}"""u8.ToArray());
+        await using var rest = Over(new Scripted((_, _) => Json(HttpStatusCode.OK, Fuller.Replace("SWIFT", swift, StringComparison.Ordinal))));
+        var messages = (await rest.MessagesAsync("19:general", 50, CancellationToken.None)).Messages.ToDictionary(m => m.Id);
+
+        CollectionAssert.AreEqual(new[] { new ForwardedFrom("8:orgid:jane", DateTimeOffset.Parse("2026-10-29T11:35:19.949Z")), new ForwardedFrom("8:orgid:john", DateTimeOffset.Parse("2026-10-30T00:00:00Z")) },
+            messages["1"].Forwards.ToArray(), "each message forwarded: whose, and when");
+        Assert.AreEqual((null, null, 0), (messages["1"].Subject, messages["1"].Importance, messages["1"].Cards.Count), "an ordinary importance is none");
+        Assert.AreEqual(("A post with a subject", "high"), (messages["2"].Subject, messages["2"].Importance));
+        CollectionAssert.AreEqual(new[] { "> *Card:*\n>\n> **Seeded card**\n>\n> - **Status**: Green\n>\n> [Open the build](<https://example.com/builds/42>)" }, messages["3"].Cards.ToArray());
+        Assert.AreEqual(("Town hall", "On Friday", null, 0), (messages["4"].Banner, messages["4"].Subject, messages["4"].Importance, messages["4"].Cards.Count), "an announcement's banner is its headline, not a card");
+        CollectionAssert.AreEqual(new[] { "> *Card:*\n>\n> **Hello**\n>\n> From a **bot**\n>\n> [Docs](<https://example.com/docs>)" }, messages["5"].Cards.ToArray(), "a card message's own card");
+        Assert.AreEqual(0, messages["2"].Forwards.Count);
+    }
+
     [TestMethod]
     public async Task ARostersPagesAreFollowedOnTheChatServicesOwnHostAndNoFurther()
     {

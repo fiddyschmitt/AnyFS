@@ -1230,6 +1230,56 @@ public class TeamsSourceTests
         Assert.AreEqual(before, fake.RosterCalls);
     }
 
+    private static string Sent(DateTimeOffset when) => when.ToLocalTime().ToString("ddd d MMM yyyy HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+
+    private static string Quoted(DateTimeOffset when) => when.ToLocalTime().ToString("d MMM yyyy HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+
+    [TestMethod]
+    public async Task AMessageShowsItsSubjectWhatItQuotesAndForwardsAndItsCards()
+    {
+        const string Kim = "8:orgid:00000000-0000-0000-0000-00000000kim";
+        var fake = new FakeTeams();
+        fake.AddPerson(Jane, "Jane Doe");
+        fake.AddPerson(John, "John Roe");
+        fake.AddPerson(Kim, "Kim Park");
+        var general = FakeTeams.Channel("General", general: true);
+        fake.AddTeam("AnyFS Lab", general);
+
+        // a post with a subject, sent as important, with a card an app put beside it
+        var root = fake.Post(general.Id, Jane, "Jane Doe", "<p>The body of the post</p>", When, subject: "Release 1.2 is out", importance: "high",
+            cards: ["> *Card from Builds:*\n>\n> **Build 42**"]);
+
+        // a reply that quotes it, as Teams writes a quotation; and one that forwards a message of someone not in the conversation
+        var at = When.ToUnixTimeMilliseconds();
+        fake.Post(general.Id, John, "John Roe",
+            $"<blockquote itemscope itemtype=\"http://schema.skype.com/Reply\" itemid=\"{at}\"><strong itemprop=\"mri\" itemid=\"{Jane}\">Jane Doe</strong><span itemprop=\"time\" itemid=\"{at}\"></span><p itemprop=\"preview\">The body of the post</p></blockquote>\n<p>Agreed &amp; thanks</p>",
+            When.AddMinutes(1), rootId: root.Id);
+        fake.Post(general.Id, John, "John Roe", "<p>See this</p>\n<blockquote itemtype=\"http://schema.skype.com/Forward\">\n<p>The <b>original</b> message</p>\n<p>in two paragraphs</p>\n</blockquote>",
+            When.AddMinutes(2), rootId: root.Id, importance: "urgent", forwards: [new ForwardedFrom(Kim, When.AddDays(-1))]);
+
+        // an announcement: its banner's headline, a subject under it; and a post that is a forwarded message alone
+        fake.Post(general.Id, Jane, "Jane Doe", "<p>Come along</p>", When.AddHours(1), subject: "On Friday", banner: "Town hall");
+        fake.Post(general.Id, John, "John Roe", "<blockquote itemtype=\"http://schema.skype.com/Forward\"><p>Passed on</p></blockquote>", When.AddHours(2), forwards: [new ForwardedFrom(Kim, null)]);
+        await using var source = await StartAsync(fake);
+
+        var stamp = When.ToLocalTime().ToString("yyyy-MM-dd HHmm", System.Globalization.CultureInfo.InvariantCulture);
+        var posts = await NamesAsync(source, "AnyFS Lab/General/posts");
+        CollectionAssert.Contains(posts, $"{stamp} Jane Doe Release 1.2 is out", "a post is named by its subject");
+        var town = posts.Single(p => p.EndsWith("Jane Doe Town hall", StringComparison.Ordinal));
+        var passed = posts.Single(p => p.Contains("John Roe Forwarded message", StringComparison.Ordinal));
+
+        var release = await TextAsync(source, $"AnyFS Lab/General/posts/{stamp} Jane Doe Release 1.2 is out/post.md");
+        StringAssert.Contains(release, $"\n\n# Release 1.2 is out\n\n**Jane Doe**  ·  {Sent(When)}  ·  important\n\nThe body of the post\n\n> *Card from Builds:*\n>\n> **Build 42**\n\n",
+            "its subject is the heading, not said again; important; its card after its text");
+        StringAssert.Contains(release, $"**John Roe**  ·  {Sent(When.AddMinutes(1))}\n\n> **Jane Doe**, {Quoted(When)}:\n>\n> The body of the post\n\nAgreed & thanks\n\n", "a quotation: whose, when, how it starts");
+        StringAssert.Contains(release, $"**John Roe**  ·  {Sent(When.AddMinutes(2))}  ·  urgent\n\nSee this\n\n> *Forwarded message from Kim Park, sent {Quoted(When.AddDays(-1))}:*\n>\n> The **original** message\n>\n> in two paragraphs\n\n",
+            "a forwarded message whole, under whose it was and when");
+
+        StringAssert.Contains(await TextAsync(source, $"AnyFS Lab/General/posts/{town}/post.md"), $"\n\n# Town hall\n\n**Jane Doe**  ·  {Sent(When.AddHours(1))}\n\n**On Friday**\n\nCome along\n\n",
+            "an announcement is headed by its headline, its subject under it");
+        StringAssert.Contains(await TextAsync(source, $"AnyFS Lab/General/posts/{passed}/post.md"), "\n\n> *Forwarded message from Kim Park:*\n>\n> Passed on\n\n");
+    }
+
     [TestMethod]
     public async Task APostAndAChatStartWithTheAddressThatOpensThemInTeams()
     {

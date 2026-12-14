@@ -1216,6 +1216,7 @@ internal sealed class TeamsRest(Uri teamsApiHost, Func<TeamsService, string?, Ca
             var root = Str(m, "rootMessageId") ?? Str(m, "rootmessageid");
             var parent = Str(m, "parentMessageId") ?? Str(m, "parentmessageid");
             var properties = Obj(m, "properties");
+            var (cards, banner) = TeamsCards.Of(properties, type, Str(m, "content"));
             messages.Add(new TeamsMessage(
                 Str(m, "id") ?? "",
                 NullIfEmpty(root),
@@ -1232,11 +1233,36 @@ internal sealed class TeamsRest(Uri teamsApiHost, Func<TeamsService, string?, Ca
                 Files = FilesOf(properties),
                 Images = TeamsFiles.ImagesIn(Str(m, "content")),
                 Pinned = PinnedOf(properties),
+                Subject = NullIfEmpty(Str(properties, "subject")?.Trim()),
+                Importance = Str(properties, "importance")?.Trim().ToLowerInvariant() switch { "high" => "high", "urgent" => "urgent", _ => null },
+                Forwards = ForwardsOf(properties),
+                Cards = cards,
+                Banner = banner,
             });
         }
 
         var older = Str(Obj(doc.RootElement, "_metadata"), "backwardLink");
         return new MessagePage(messages, NullIfEmpty(older));
+    }
+
+    /// <summary>
+    /// The messages a message forwards, as the sandbox's chat service keeps them (December 2026; the work probe saw the
+    /// same keys): <c>properties.originalMessageContext</c> for the first, <c>originalMessageContext1</c>, <c>…2</c> for
+    /// more, each an object (or a JSON string of one) naming who wrote the message forwarded (<c>originalSender</c>, an
+    /// mri) and when (<c>originalSentTime</c>).
+    /// </summary>
+    internal static IReadOnlyList<ForwardedFrom> ForwardsOf(JsonElement properties)
+    {
+        var forwards = new List<ForwardedFrom>();
+        for (var i = 0; ; i++)
+        {
+            if (JsonValues(properties, i == 0 ? "originalMessageContext" : $"originalMessageContext{i}").FirstOrDefault() is not { ValueKind: JsonValueKind.Object } context)
+            {
+                return forwards;
+            }
+
+            forwards.Add(new ForwardedFrom(NullIfEmpty(Str(context, "originalSender")), Time(Str(context, "originalSentTime"))));
+        }
     }
 
     /// <summary>

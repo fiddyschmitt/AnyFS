@@ -510,11 +510,12 @@ public sealed partial class TeamsSource : SourceBase, ICountable
         }
     }
 
-    /// <summary>The names of a conversation's senders, from its messages, and of the people who reacted, looked up.</summary>
+    /// <summary>The names of a conversation's senders, from its messages, and of the people who reacted or whose messages it forwards, looked up.</summary>
     private Task LearnNamesAsync(IReadOnlyList<TeamsMessage> messages, CancellationToken ct)
     {
         LearnNames(messages);
-        return LearnPeopleAsync(messages.SelectMany(m => m.Reactions).SelectMany(r => r.Mris), "their reactions show ids", ct);
+        return LearnPeopleAsync(messages.SelectMany(m => m.Reactions).SelectMany(r => r.Mris).Concat(messages.SelectMany(m => m.Forwards).Select(f => f.SenderMri).OfType<string>()),
+            "their reactions and the messages forwarded from them show ids", ct);
     }
 
     /// <summary>The oldest a conversation's last message may be to show ("within" days), or null for all.</summary>
