@@ -36,6 +36,12 @@ internal interface ITeamsApi : IAsyncDisposable
     /// </summary>
     Task<IReadOnlyList<ActivityItem>?> ActivityAsync(int max, CancellationToken ct);
 
+    /// <summary>
+    /// The messages the account saved, newest first, every one (the chat service's <c>48:saved</c>; one unsaved since is left
+    /// out); null where the account has none (it never saved one).
+    /// </summary>
+    Task<IReadOnlyList<SavedMessage>?> SavedAsync(CancellationToken ct);
+
     /// <summary>What the chat service tells of a channel's thread: its SharePoint site and folder, and how many are in it; null where it does not answer.</summary>
     Task<ThreadDetails?> ThreadDetailsAsync(string threadId, CancellationToken ct);
 

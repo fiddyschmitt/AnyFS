@@ -725,6 +725,17 @@ public class TeamsRestTests
         ],"_metadata":{}}
         """;
 
+    // the saved messages as the sandbox keeps them (December 2026): newest change first; a channel's reply (its thread's
+    // opening message named), a chat's message, one unsaved since (its entry stays, said so), one held as a JSON string
+    private const string Saved = """
+        {"messages":[
+          {"id":"13","messagetype":"Text","content":"","composetime":"2026-12-14T11:21:57.153Z","properties":{"activity":{"activityType":"savedMessage","activityReason":"deleted","activitySubtype":"unSaved","activityTimestamp":"2026-12-14T11:21:55.612Z","sourceThreadId":"19:general","sourceMessageId":1003,"sourceReplyChainId":1001,"sourceUserImDisplayName":"Jane Doe","messagePreview":"No longer kept","sourceThreadTopic":"Lab","sourceThreadType":"space"},"isread":true}},
+          {"id":"12","messagetype":"Text","content":"","composetime":"2026-12-14T11:21:58.658Z","properties":{"activity":{"activityType":"savedMessage","activityReason":"saved","activitySubtype":"saved","activityTimestamp":"2026-12-14T11:21:55.877Z","sourceThreadId":"19:chat","sourceMessageId":2001,"sourceReplyChainId":2001,"sourceUserId":"8:orgid:john","sourceUserImDisplayName":"John Roe","messagePreview":"The plan","sourceThreadTopic":"","sourceThreadType":"chat"}}},
+          {"id":"11","messagetype":"Text","content":"","composetime":"2026-12-14T11:21:57.172Z","properties":{"activity":"{\"activityType\":\"savedMessage\",\"activityReason\":\"saved\",\"activitySubtype\":\"saved\",\"activityTimestamp\":\"2026-12-14T11:21:55.347Z\",\"sourceThreadId\":\"19:general\",\"sourceMessageId\":1002,\"sourceReplyChainId\":1001,\"sourceUserImDisplayName\":\"Jane Doe\",\"messagePreview\":\"A reply\",\"sourceThreadTopic\":\"Lab\"}"}},
+          {"id":"10","messagetype":"Text","properties":{"activity":{"activityType":"somethingElse","sourceThreadId":"19:general","sourceMessageId":1}}}
+        ],"_metadata":{}}
+        """;
+
     private const string Thread = """
         {"id":"19:general","type":"Thread","properties":{"sharepointSiteUrl":"https://t.sharepoint.com/sites/anyfslab/","channelDocsFolderRelativeUrl":"/sites/anyfslab/Shared Documents/General"},
          "rosterSummary":{"memberCount":12,"botCount":1,"readerCount":0,"roleCounts":{"User":10,"Admin":2},"externalMemberCount":0,"explicitlyAddedCount":0,"blockedCount":0}}
@@ -769,6 +780,7 @@ public class TeamsRestTests
                 "/v1/users/ME/conversations/48:calllogs/messages" => CallsNewest,
                 "/v1/users/ME/conversations/48:mentions/messages" when !noMentions => Mentions,
                 "/v1/users/ME/conversations/48:notifications/messages" => Notifications,
+                "/v1/users/ME/conversations/48:saved/messages" => Saved,
                 "/v1/threads/19:general" => Thread,
                 "/v1/threads/19:odd" => """{"properties":{"sharepointSiteUrl":"https://evil.example/sites/x","channelDocsFolderRelativeUrl":"/sites/x/Shared Documents/Odd"},"rosterSummary":{"memberCount":"3"}}""",
 
@@ -828,6 +840,21 @@ public class TeamsRestTests
         await using var none = new TeamsRest(new Uri("https://teams.test"), (_, _, _) => Task.FromResult("token"), concurrency: 2, NullLogger.Instance, new Service(_ => HttpStatusCode.OK));
         Assert.IsNull(await none.ActivityAsync(10, CancellationToken.None));
         Assert.IsNull(await none.CallsAsync(10, CancellationToken.None));
+    }
+
+    [TestMethod]
+    public async Task TheSavedMessagesAreThoseStillSavedNewestFirstAndNeverSavingIsNone()
+    {
+        await using var rest = new TeamsRest(new Uri("https://teams.test"), (_, _, _) => Task.FromResult("token"), concurrency: 2, NullLogger.Instance, new Feeds());
+        var saved = await rest.SavedAsync(CancellationToken.None);
+        Assert.IsNotNull(saved);
+        Assert.AreEqual(2, saved.Count, "one unsaved since keeps its entry and is left out; another kind of entry is none of them");
+        Assert.AreEqual(new SavedMessage(DateTimeOffset.Parse("2026-12-14T11:21:55.877Z"), "19:chat", "2001", "2001", "John Roe", null, "The plan"), saved[0], "a chat's message: its own thread, no topic");
+        Assert.AreEqual(new SavedMessage(DateTimeOffset.Parse("2026-12-14T11:21:55.347Z"), "19:general", "1002", "1001", "Jane Doe", "Lab", "A reply"), saved[1], "a reply, its activity held as a string: its thread's opening message named");
+
+        // an account that never saved one: the chat service has no such conversation
+        await using var none = new TeamsRest(new Uri("https://teams.test"), (_, _, _) => Task.FromResult("token"), concurrency: 2, NullLogger.Instance, new Service(_ => HttpStatusCode.OK));
+        Assert.IsNull(await none.SavedAsync(CancellationToken.None));
     }
 
     [TestMethod]

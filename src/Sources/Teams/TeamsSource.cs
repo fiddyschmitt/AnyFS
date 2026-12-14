@@ -881,10 +881,10 @@ public sealed partial class TeamsSource : SourceBase, ICountable
         }
     }
 
-    // a file built behind the listings (groups.md, all-groups.md, calls.md, activity.md) as last built: its bytes (null:
-    // nothing to show); how far it reached and how far the tokens in hand let it try (all-groups.md: 2 every group, from
-    // Graph; 1 the groups SharePoint's search shows; groups.md: 1 the account's groups of every kind, from Graph; 0 its
-    // teams'; calls.md and activity.md: 0; -1 unread); when
+    // a file built behind the listings (groups.md, all-groups.md, calls.md, activity.md, saved.md) as last built: its bytes
+    // (null: nothing to show); how far it reached and how far the tokens in hand let it try (all-groups.md: 2 every group,
+    // from Graph; 1 the groups SharePoint's search shows; groups.md: 1 the account's groups of every kind, from Graph; 0 its
+    // teams'; calls.md, activity.md and saved.md: 0; -1 unread); when
     private sealed record Built(byte[]? Bytes, int Reached, int Tried, DateTimeOffset At);
 
     private sealed class BuiltFile(string name, Func<string, byte[]> unread, bool waitedFor = false)
@@ -894,7 +894,7 @@ public sealed partial class TeamsSource : SourceBase, ICountable
         /// <summary>What the file says when it could not be built and none was before: why.</summary>
         public Func<string, byte[]> Unread { get; } = unread;
 
-        /// <summary>Whether the root's listing waits for the first build (calls.md, activity.md: shown only where the account has them, so the first listing must know), rather than listing the file as being read.</summary>
+        /// <summary>Whether the root's listing waits for the first build (calls.md, activity.md, saved.md: shown only where the account has them, so the first listing must know), rather than listing the file as being read.</summary>
         public bool WaitedFor { get; } = waitedFor;
 
         public Built? Last;
@@ -931,6 +931,7 @@ public sealed partial class TeamsSource : SourceBase, ICountable
 
     private readonly BuiltFile _calls = new("calls.md", why => TeamsText.Unread("Calls", "The call history", why), waitedFor: true);
     private readonly BuiltFile _activity = new("activity.md", why => TeamsText.Unread("Activity", "The activity feed", why), waitedFor: true);
+    private readonly BuiltFile _saved = new("saved.md", why => TeamsText.Unread("Saved messages", "The saved messages", why), waitedFor: true);
 
     // how far back calls.md and activity.md read
     private const int MaxCalls = 1000;
@@ -948,6 +949,12 @@ public sealed partial class TeamsSource : SourceBase, ICountable
 
     /// <summary><c>activity.md</c> (spec 7.9): the account's activity feed and mentions, as <see cref="CallsMarkdownAsync"/> is built.</summary>
     internal Task<byte[]?> ActivityMarkdownAsync(CancellationToken ct) => MarkdownAsync(_activity, BuildActivityAsync, ct);
+
+    /// <summary>
+    /// <c>saved.md</c> (spec 7.9): the messages the account saved in Teams, every one whatever the "within" window (it kept
+    /// them on purpose), as <see cref="CallsMarkdownAsync"/> is built; null, so not shown, where it never saved one.
+    /// </summary>
+    internal Task<byte[]?> SavedMarkdownAsync(CancellationToken ct) => MarkdownAsync(_saved, BuildSavedAsync, ct);
 
     /// <summary>A file built behind the listings (<see cref="Markdown"/>) whose first build the listing waits for (<see cref="BuiltFile.WaitedFor"/>).</summary>
     private async Task<byte[]?> MarkdownAsync(BuiltFile file, Func<CancellationToken, Task<(byte[]? Bytes, int Reached)>> build, CancellationToken ct)
@@ -979,24 +986,43 @@ public sealed partial class TeamsSource : SourceBase, ICountable
             return (null, 0);
         }
 
-        // where each happened: a channel as its team and name, a chat by the name its folder has
+        var where = await PlacesAsync(ct).ConfigureAwait(false);
+        var shown = Cutoff is { } since ? items.Where(i => i.When is null || i.When >= since).ToList() : items;
+        return (TeamsText.Activity(shown, i => i.ThreadId is { } id && where.TryGetValue(id, out var place) ? place.Name : i.Topic), 0);
+    }
+
+    private async Task<(byte[]? Bytes, int Reached)> BuildSavedAsync(CancellationToken ct)
+    {
+        if (await Api.SavedAsync(ct).ConfigureAwait(false) is not { } saved)
+        {
+            return (null, 0);
+        }
+
+        var where = await PlacesAsync(ct).ConfigureAwait(false);
+        return (TeamsText.Saved(saved,
+            s => s.ThreadId is { } id && where.TryGetValue(id, out var place) ? place.Name : s.Topic,
+            s => s.ThreadId is { } id && s.MessageId is { } message ? TeamsLinks.Message(LinkHost, id, message, s.RootId, where.TryGetValue(id, out var place) ? place.Team : null) : null), 0);
+    }
+
+    /// <summary>Where a conversation is, by its id: a channel as its team and name (with its team), a chat by the name its folder has.</summary>
+    private async Task<Dictionary<string, (string Name, TeamInfo? Team)>> PlacesAsync(CancellationToken ct)
+    {
         var structure = await StructureAsync(ct).ConfigureAwait(false);
-        var where = new Dictionary<string, string>(StringComparer.Ordinal);
+        var where = new Dictionary<string, (string Name, TeamInfo? Team)>(StringComparer.Ordinal);
         foreach (var team in structure.Teams)
         {
             foreach (var channel in team.Channels)
             {
-                where.TryAdd(channel.Id, $"{team.DisplayName} / {channel.DisplayName}");
+                where.TryAdd(channel.Id, ($"{team.DisplayName} / {channel.DisplayName}", team));
             }
         }
 
         foreach (var chat in structure.Chats)
         {
-            where.TryAdd(chat.Id, $"Chat: {ChatName(chat)}");
+            where.TryAdd(chat.Id, ($"Chat: {ChatName(chat)}", null));
         }
 
-        var shown = Cutoff is { } since ? items.Where(i => i.When is null || i.When >= since).ToList() : items;
-        return (TeamsText.Activity(shown, i => i.ThreadId is { } id && where.TryGetValue(id, out var place) ? place : i.Topic), 0);
+        return where;
     }
 
     /// <summary>
@@ -1098,7 +1124,7 @@ public sealed partial class TeamsSource : SourceBase, ICountable
     /// </summary>
     private bool BuiltSince(string path, byte[] found)
         => VfsPath.Parent(path).Length == 0
-            && new[] { _myGroups, _allGroups, _calls, _activity }.FirstOrDefault(f => f.Name.Equals(path, StringComparison.OrdinalIgnoreCase)) is { Last.Bytes: { } now }
+            && new[] { _myGroups, _allGroups, _calls, _activity, _saved }.FirstOrDefault(f => f.Name.Equals(path, StringComparison.OrdinalIgnoreCase)) is { Last.Bytes: { } now }
             && !now.AsSpan().SequenceEqual(found);
 
     /// <summary>Whether a root listing has a built file as it is now: served with its bytes, or not shown where it has none.</summary>
@@ -1523,7 +1549,7 @@ public sealed partial class TeamsSource : SourceBase, ICountable
         Task[] behind;
         lock (_behind)
         {
-            behind = [_seek, _myGroups.Building, _allGroups.Building, _sitesReading, _calls.Building, _activity.Building, .. HistoryReads];
+            behind = [_seek, _myGroups.Building, _allGroups.Building, _sitesReading, _calls.Building, _activity.Building, _saved.Building, .. HistoryReads];
         }
 
         try

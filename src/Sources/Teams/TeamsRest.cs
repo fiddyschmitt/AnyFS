@@ -268,6 +268,44 @@ internal sealed class TeamsRest(Uri teamsApiHost, Func<TeamsService, string?, Ca
     }
 
     /// <summary>
+    /// The saved messages, as the sandbox's are kept (December 2026): a message of <c>48:saved</c> per message saved, its
+    /// <c>activity</c> naming the conversation, the message, its thread's opening message, who wrote it and how it starts.
+    /// A message unsaved keeps its entry, said so (<c>activitySubtype</c> unSaved, <c>activityReason</c> deleted), and
+    /// saved again is the same entry once more: such a one is left out. Each message once, by its latest entry.
+    /// </summary>
+    public async Task<IReadOnlyList<SavedMessage>?> SavedAsync(CancellationToken ct)
+    {
+        if (await SpecialAsync("48:saved", int.MaxValue, ct).ConfigureAwait(false) is not { } messages)
+        {
+            return null;
+        }
+
+        var saved = new Dictionary<string, SavedMessage?>(StringComparer.Ordinal);
+        foreach (var message in messages)
+        {
+            foreach (var activity in JsonValues(Obj(message, "properties"), "activity"))
+            {
+                if (!string.Equals(Str(activity, "activityType"), "savedMessage", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var thread = NullIfEmpty(Str(activity, "sourceThreadId"));
+                var id = NullIfEmpty(Str(activity, "sourceMessageId"));
+                var gone = string.Equals(Str(activity, "activitySubtype"), "unSaved", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(Str(activity, "activityReason"), "deleted", StringComparison.OrdinalIgnoreCase);
+
+                // newest first: a message's first entry met is its latest
+                saved.TryAdd($"{thread}|{id ?? Str(message, "id")}", gone ? null : new SavedMessage(
+                    Time(Str(activity, "activityTimestamp")) ?? Time(Str(message, "composetime")), thread, id, NullIfEmpty(Str(activity, "sourceReplyChainId")) ?? id,
+                    NullIfEmpty(Str(activity, "sourceUserImDisplayName")), NullIfEmpty(Str(activity, "sourceThreadTopic")), NullIfEmpty(Str(activity, "messagePreview"))));
+            }
+        }
+
+        return saved.Values.OfType<SavedMessage>().OrderByDescending(s => s.Saved ?? DateTimeOffset.MinValue).ToList();
+    }
+
+    /// <summary>
     /// A special conversation's messages (the call history, the activity feed), newest first, as raw JSON, up to
     /// <paramref name="max"/>; null where the account has none of it (404).
     /// </summary>

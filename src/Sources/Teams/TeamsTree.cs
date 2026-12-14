@@ -54,7 +54,7 @@ internal sealed class MarkdownFile(string name, byte[] content, DateTimeOffset? 
 internal sealed class RootFolder : TmFolder
 {
     // the root's own folders and files: a team of one of these names is numbered
-    private static readonly string[] Reserved = [ChatsFolder.FolderName, OtherGroupsFolder.FolderName, "all-groups.md", "groups.md", "calls.md", "activity.md"];
+    private static readonly string[] Reserved = [ChatsFolder.FolderName, OtherGroupsFolder.FolderName, "all-groups.md", "groups.md", "calls.md", "activity.md", "saved.md"];
 
     public RootFolder() : base("")
     {
@@ -112,6 +112,7 @@ internal sealed class RootFolder : TmFolder
         {
             var calls = source.CallsMarkdownAsync(ct);
             var activity = source.ActivityMarkdownAsync(ct);
+            var saved = source.SavedMarkdownAsync(ct);
             if (await calls.ConfigureAwait(false) is { } callHistory)
             {
                 children.Add(new MarkdownFile("calls.md", callHistory, null));
@@ -120,6 +121,11 @@ internal sealed class RootFolder : TmFolder
             if (await activity.ConfigureAwait(false) is { } feed)
             {
                 children.Add(new MarkdownFile("activity.md", feed, null));
+            }
+
+            if (await saved.ConfigureAwait(false) is { } kept)
+            {
+                children.Add(new MarkdownFile("saved.md", kept, null));
             }
         }
 

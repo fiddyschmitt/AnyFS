@@ -1071,6 +1071,36 @@ public class TeamsSourceTests
     }
 
     [TestMethod]
+    public async Task SavedMdListsTheMessagesSavedWhereEachIsAndWhatOpensIt()
+    {
+        var fake = Seed();
+        var structure = await fake.StructureAsync(CancellationToken.None);
+        var team = structure.Teams.Single();
+        var general = team.Channels.Single(c => c.IsGeneral);
+        var axle = structure.Chats.Single(c => c.Title == "Project Axle");
+        await using (var none = await StartAsync(fake))
+        {
+            CollectionAssert.DoesNotContain(await NamesAsync(none, ""), "saved.md", "an account that never saved a message has none (the chat service's 404)");
+        }
+
+        fake.Saved =
+        [
+            new SavedMessage(When.AddHours(3), general.Id, "1002", "1001", "Jane Doe", "AnyFS Lab", "A reply | worth keeping"),
+            new SavedMessage(When.AddHours(1), axle.Id, "2001", "2001", "John Roe", null, "The plan"),
+            new SavedMessage(When, "19:elsewhere@thread.tacv2", "3001", "3001", null, "A team since left", null),
+        ];
+        await using var source = await StartAsync(fake);
+
+        CollectionAssert.Contains(await NamesAsync(source, ""), "saved.md", "built before the root's first listing answers");
+        var saved = await TextAsync(source, "saved.md");
+        StringAssert.StartsWith(saved, "# Saved messages\n\nThe messages the account saved in Teams: 3, newest first.\n\n| Saved | Where | From | Message | In Teams |\n|---|---|---|---|---|\n");
+        StringAssert.Contains(saved, $"| {Local(When.AddHours(3))} | AnyFS Lab / General | Jane Doe | A reply \\| worth keeping | [open](<https://teams.microsoft.com/l/message/{Uri.EscapeDataString(general.Id)}/1002?groupId={team.GroupId}&parentMessageId=1001>) |\n",
+            "a channel's message by its team and channel, opened with its thread's opening message");
+        StringAssert.Contains(saved, $"| Chat: Project Axle | John Roe | The plan | [open](<https://teams.microsoft.com/l/message/{Uri.EscapeDataString(axle.Id)}/2001?context=%7B%22contextType%22%3A%22chat%22%7D>) |\n", "a chat's by its folder's name");
+        StringAssert.Contains(saved, "| A team since left |  |  | [open](<https://teams.microsoft.com/l/message/19%3Aelsewhere%40thread.tacv2/3001?parentMessageId=3001>) |\n", "else where Teams says");
+    }
+
+    [TestMethod]
     public async Task WithoutACallHistoryThereIsNoCallsMdAndOneRefusedSaysWhy()
     {
         var fake = Seed();
@@ -1091,9 +1121,10 @@ public class TeamsSourceTests
             StringAssert.Contains(await TextAsync(source, "calls.md"), "The call history could not be read: Teams (fake) answered 403");
         }
 
-        // off: neither is shown, nor asked for
+        // off: none of them is shown, nor asked for
         fake.CallsFail = false;
         fake.Calls = [new CallRecord(When, When, When.AddMinutes(1), "outgoing", "twoParty", "accepted", "Tester", "Jane Doe", 2)];
+        fake.Saved = [new SavedMessage(When, "19:x", "1", "1", "Jane Doe", null, "Kept")];
         var asked = fake.CallsCalls;
         await using (var source = await StartAsync(fake, s => s.CallsAndActivity = false))
         {
@@ -1102,6 +1133,7 @@ public class TeamsSourceTests
             var root = await NamesAsync(source, "");
             CollectionAssert.DoesNotContain(root, "calls.md");
             CollectionAssert.DoesNotContain(root, "activity.md");
+            CollectionAssert.DoesNotContain(root, "saved.md");
             Assert.AreEqual(asked, fake.CallsCalls);
         }
     }

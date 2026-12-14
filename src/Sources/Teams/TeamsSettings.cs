@@ -124,7 +124,7 @@ public sealed class TeamsSettings
     public const string AutomaticCloud = "Automatic";
 
     [Setting("Calls and activity", Order = 9,
-        Hint = "At the top: calls.md, your call history (when, which way, with whom, how it went, how long), and activity.md, your activity feed (mentions, replies, reactions…), as Teams keeps them.")]
+        Hint = "At the top: calls.md, your call history (when, which way, with whom, how it went, how long), activity.md, your activity feed (mentions, replies, reactions…), and saved.md, the messages you saved (where each is, who wrote it, how it starts), as Teams keeps them.")]
     public bool CallsAndActivity { get; set; } = true;
 
     [Setting("Meetings", Order = 10,

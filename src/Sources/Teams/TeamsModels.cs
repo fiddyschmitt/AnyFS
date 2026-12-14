@@ -226,6 +226,15 @@ internal sealed record CallRecord(DateTimeOffset? Start, DateTimeOffset? Connect
 /// <param name="Mention">A mention of the account (<c>48:mentions</c>, or a mention in the feed), each once.</param>
 internal sealed record ActivityItem(DateTimeOffset? When, string Type, string? Subtype, string? From, string? Topic, string? ThreadId, string? Preview, bool Mention);
 
+/// <summary>A message the account saved in Teams (the chat service's <c>48:saved</c>, each message's <c>activity</c>).</summary>
+/// <param name="Saved">When it was saved.</param>
+/// <param name="ThreadId">The conversation it is in (a channel's or a chat's), and <paramref name="MessageId"/> the message.</param>
+/// <param name="RootId">The opening message of its thread (itself, for a post's opening message or a chat's message).</param>
+/// <param name="From">Who wrote it (a name, where Teams gives one).</param>
+/// <param name="Topic">Where, as Teams names it (a team's name), where it does; else found from <paramref name="ThreadId"/>.</param>
+/// <param name="Preview">The start of the message, as Teams shows it among the saved.</param>
+internal sealed record SavedMessage(DateTimeOffset? Saved, string? ThreadId, string? MessageId, string? RootId, string? From, string? Topic, string? Preview);
+
 /// <summary>One message of a conversation (a channel's or a chat's): the chat service's <c>messages[]</c> entry.</summary>
 /// <param name="RootId">The opening message of its thread (channel posts are grouped by this); null or itself for a root.</param>
 /// <param name="FromMri">Who sent it (<c>8:orgid:&lt;id&gt;</c>); null for a system message with no sender.</param>

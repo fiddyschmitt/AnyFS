@@ -376,6 +376,26 @@ internal static class TeamsText
         }
     }
 
+    /// <summary>
+    /// <c>saved.md</c>: the messages the account saved in Teams, newest first: when it saved each, where the message is, who
+    /// wrote it, how it starts, and the address that opens it in Teams.
+    /// </summary>
+    public static byte[] Saved(IReadOnlyList<SavedMessage> saved, Func<SavedMessage, string?> whereOf, Func<SavedMessage, string?> linkOf)
+    {
+        var text = new StringBuilder("# Saved messages\n\n");
+        text.Append(CultureInfo.InvariantCulture, $"The messages the account saved in Teams: {saved.Count:N0}, newest first.\n");
+        if (saved.Count > 0)
+        {
+            text.Append("\n| Saved | Where | From | Message | In Teams |\n|---|---|---|---|---|\n");
+            foreach (var message in saved)
+            {
+                text.Append(CultureInfo.InvariantCulture, $"| {Stamp(message.Saved, "yyyy-MM-dd HH:mm")} | {Cell(whereOf(message))} | {Cell(message.From)} | {Cell(Shorten(message.Preview, 200))} | {(linkOf(message) is { } link ? $"[open](<{link}>)" : "")} |\n");
+            }
+        }
+
+        return Encoding.UTF8.GetBytes(text.ToString());
+    }
+
     /// <summary>What an activity was, in words: a mention, a reply, a reaction, else Teams' own name for it.</summary>
     private static string What(ActivityItem item)
     {

@@ -163,6 +163,31 @@ public class TeamsLiveTests
         return Encoding.UTF8.GetString(buffer);
     }
 
+    /// <summary>
+    /// The seeded sandbox's saved messages (saved.md): the channel thread's opening message and its reply by their team and
+    /// channel, the chat's message by its chat, each with the address that opens it in Teams.
+    /// </summary>
+    [TestMethod]
+    [Timeout(300_000)]
+    public async Task TheSavedMessagesAreServed()
+    {
+        var (account, _) = Env();
+        await using var source = await StartAsync(account);
+        if (!(await ListAsync(source, "")).Any(e => e.Name == "saved.md"))
+        {
+            Assert.Inconclusive("the sandbox has no saved messages (run TeamsSandboxSeed with ANYFS_SEED_TEAMS=1)");
+        }
+
+        var saved = await TextAsync(source, "saved.md");
+        StringAssert.StartsWith(saved, "# Saved messages\n\nThe messages the account saved in Teams: ");
+        StringAssert.Contains(saved, " | AnyFS Lab / General | AnyFS Tester | A thread with replies, reactions and files [anyfs-seed v1] | [open](<https://teams.microsoft.com/l/message/19%3A");
+        StringAssert.Contains(saved, " | AnyFS Lab / General | AnyFS Tester | A reply, edited | [open](<https://teams.microsoft.com/l/message/19%3A");
+        StringAssert.Contains(saved, "&parentMessageId=", "a channel's message is opened with its thread's opening message");
+        StringAssert.Contains(saved, " | AnyFS Tester | A chat message with a reaction [anyfs-seed v1] | [open](<https://teams.microsoft.com/l/message/19%3A");
+        StringAssert.Contains(saved, "| Chat: ", "a chat's message by its chat's folder");
+        StringAssert.Contains(saved, "?context=%7B%22contextType%22%3A%22chat%22%7D>) |");
+    }
+
     /// <summary>The seeded sandbox (TeamsSandboxSeed): its thread's and chat's reactions, edit and deletion, as Markdown.</summary>
     [TestMethod]
     [Timeout(300_000)]

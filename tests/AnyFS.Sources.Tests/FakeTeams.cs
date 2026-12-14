@@ -538,6 +538,11 @@ internal sealed class FakeTeams : ITeamsApi
 
     public Task<IReadOnlyList<ActivityItem>?> ActivityAsync(int max, CancellationToken ct) => Task.FromResult<IReadOnlyList<ActivityItem>?>(Activity?.Take(2 * max).ToList());
 
+    /// <summary>The messages the account saved, newest first; null for an account that never saved one (the chat service's 404).</summary>
+    public List<SavedMessage>? Saved { get; set; }
+
+    public Task<IReadOnlyList<SavedMessage>?> SavedAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<SavedMessage>?>(Saved?.ToList());
+
     public Task<ThreadDetails?> ThreadDetailsAsync(string threadId, CancellationToken ct)
     {
         Interlocked.Increment(ref _threadCalls);

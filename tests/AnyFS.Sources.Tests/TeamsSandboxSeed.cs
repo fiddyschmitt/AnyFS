@@ -71,12 +71,53 @@ public class TeamsSandboxSeed
             await SeedChatAsync(services, chatToken, sharePoint, spMy, account, chat);
         }
 
+        await SeedSavedAsync(services, chatToken, general, chat);
+
         // what the chat service stores for them
         await ShowAsync(services, chatToken, general);
         if (chat is not null)
         {
             await ShowAsync(services, chatToken, chat);
         }
+    }
+
+    // --- the saved messages --------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Saves the channel thread's opening message, its edited reply and the chat's first message, as Teams' "Save this
+    /// message" does (a save of one already saved changes nothing): the account's saved messages (48:saved) are there
+    /// from the first save on. Then what the chat service keeps of them.
+    /// </summary>
+    private async Task SeedSavedAsync(TeamsRest.Services services, string chatToken, string channel, string? chat)
+    {
+        var posts = await MessagesAsync(services, chatToken, channel);
+        var root = IdOf(posts, RootText) ?? throw new AssertFailedException("the seeded thread is not there");
+        await SaveAsync(services, chatToken, channel, root, root);
+        if (IdOf(posts, "A reply, edited") is { } reply)
+        {
+            await SaveAsync(services, chatToken, channel, root, reply);
+        }
+
+        if (chat is not null && IdOf(await MessagesAsync(services, chatToken, chat), ChatText) is { } said)
+        {
+            await SaveAsync(services, chatToken, chat, said, said);
+        }
+
+        var (status, body) = await SendAsync(HttpMethod.Get, Messages(services, "48:saved") + "?view=msnp24Equivalent|supportsMessageProperties&pageSize=200&startTime=1", $"Bearer {chatToken}");
+        Log($"== 48:saved: {status}");
+        foreach (var m in JsonNode.Parse(body)?["messages"]?.AsArray() ?? [])
+        {
+            Log($"    activity: {Trim(m?["properties"]?["activity"]?.ToJsonString(), 700)}");
+        }
+    }
+
+    /// <summary>Saves a message: its thread's opening message's metadata takes the message's id (a chat's message is its own thread).</summary>
+    private async Task SaveAsync(TeamsRest.Services services, string token, string conversation, string root, string id)
+    {
+        var (status, answer) = await SendAsync(HttpMethod.Put, $"{services.ChatService}/v1/users/ME/conversations/{Uri.EscapeDataString(conversation)}/rcmetadata/{root}", $"Bearer {token}",
+            new JsonObject { ["s"] = 1, ["mid"] = long.Parse(id, System.Globalization.CultureInfo.InvariantCulture) });
+        Log($"save {id}: {status} {Trim(answer)}");
+        Assert.AreEqual(200, status, answer);
     }
 
     // --- the team ------------------------------------------------------------------------------------------------------

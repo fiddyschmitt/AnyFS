@@ -22,6 +22,15 @@ internal static class TeamsLinks
 
     public static string Chat(string host, ChatInfo chat) => $"{host}/l/chat/{E(chat.Id)}/conversations";
 
+    /// <summary>
+    /// One message, by its conversation and its id: a channel's with its thread's opening message (and its team's group,
+    /// where known), a chat's said to be a chat's.
+    /// </summary>
+    public static string Message(string host, string threadId, string messageId, string? rootId, TeamInfo? team)
+        => team is not null || threadId.Contains("@thread.tacv2", StringComparison.OrdinalIgnoreCase)
+            ? $"{host}/l/message/{E(threadId)}/{E(messageId)}?{(team?.GroupId is { } group ? $"groupId={E(group)}&" : "")}parentMessageId={E(rootId ?? messageId)}"
+            : $"{host}/l/message/{E(threadId)}/{E(messageId)}?context={E("{\"contextType\":\"chat\"}")}";
+
     private static string Group(TeamInfo team) => team.GroupId is { } group ? $"?groupId={E(group)}" : "";
 
     private static string E(string value) => Uri.EscapeDataString(value);
