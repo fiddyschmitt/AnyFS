@@ -128,7 +128,7 @@ public sealed class TeamsSettings
     public bool CallsAndActivity { get; set; } = true;
 
     [Setting("Meetings", Order = 10,
-        Hint = "In each meeting's chat: meeting.md (each time it was held: when, what for, who organised it, who came and for how long) and a recordings folder with its recordings, played from Teams' own media service as they are read (a recording runs to hundreds of megabytes; nothing is copied until it is opened).")]
+        Hint = "In each meeting's chat: meeting.md (each time it was held: when, what for, who organised it, who came and for how long) and a recordings folder with its recordings, played from Teams' own media service, or from the organiser's OneDrive where the recording is kept there, as they are read (a recording runs to hundreds of megabytes; nothing is copied until it is opened). Beside each recording, its transcript where it has one: as captions (.vtt, which a player shows with the video) and as Markdown, who said what and when. Transcripts and the OneDrive recordings show once Teams on the web has handed out its SharePoint token.")]
     public bool Meetings { get; set; } = true;
 
     [Setting("Members", Order = 11,

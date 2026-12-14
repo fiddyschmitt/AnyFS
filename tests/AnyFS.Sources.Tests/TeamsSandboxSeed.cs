@@ -73,6 +73,7 @@ public class TeamsSandboxSeed
 
         await SeedSavedAsync(services, chatToken, general, chat);
         await SeedFullerAsync(services, chatToken, session.Mri ?? throw new AssertFailedException("the session names no account"), general, chat);
+        await SeedTranscriptAsync(sharePoint, spMy, account);
 
         // what the chat service stores for them
         await ShowAsync(services, chatToken, general);
@@ -168,6 +169,59 @@ public class TeamsSandboxSeed
             Assert.AreEqual(200, status, answer);
         }
     }
+
+    // --- a recording's file and its transcript --------------------------------------------------------------------------
+
+    /// <summary>The seeded recording's path in the tester's OneDrive, where Teams keeps a meeting's recording.</summary>
+    internal const string RecordingPath = "Recordings/anyfs-seed-recording.mp4";
+
+    /// <summary>The seeded transcript: two things said, each with its speaker as WebVTT's voice.</summary>
+    internal const string TranscriptVtt = "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\n<v AnyFS Tester>Hello from the AnyFS seed.</v>\n\n00:00:02.000 --> 00:00:04.000\n<v AnyFS Tester>This is the second line.</v>\n";
+
+    /// <summary>
+    /// A file where a recording would be, with a transcript on it, as SharePoint keeps one with a video (its v2.1 drive API:
+    /// the file's <c>media/transcripts</c> takes a new one's name, language and kind, then its WebVTT as that one's
+    /// <c>content</c>). A meeting cannot be recorded from here (the chat service takes no recording message from a
+    /// client either), so the file is a few bytes with an MP4's opening and the tests read its transcript as the source
+    /// reads a real recording's. Skipped once the file has a transcript.
+    /// </summary>
+    private async Task SeedTranscriptAsync(string sharePoint, string spMy, string account)
+    {
+        var personal = $"{spMy}/personal/{account.Replace('@', '_').Replace('.', '_')}";
+        var auth = $"Bearer {sharePoint}";
+        var (found, item) = await SendAsync(HttpMethod.Get, $"{personal}/_api/v2.0/drive/root:/{EscapePath(RecordingPath)}?$select=id,parentReference", auth);
+        if (found != 200)
+        {
+            // an MP4's first box (its file type) and an empty one after it: SharePoint goes by the name
+            byte[] mp4 = [0, 0, 0, 24, .. "ftypisom"u8, 0, 0, 2, 0, .. "isommp41"u8, 0, 0, 0, 8, .. "free"u8];
+            (found, item) = await SendAsync(HttpMethod.Put, $"{personal}/_api/v2.0/drive/root:/{EscapePath(RecordingPath)}:/content", auth, bytes: mp4);
+            Log($"recording file: {found} {Trim(item, 160)}");
+            Assert.IsTrue(found is 200 or 201, item);
+        }
+
+        var file = JsonNode.Parse(item)!;
+        var address = $"{spMy}/_api/v2.1/drives/{file["parentReference"]!["driveId"]!.GetValue<string>()}/items/{file["id"]!.GetValue<string>()}/media/transcripts";
+        var (listed, transcripts) = await SendAsync(HttpMethod.Get, address, auth);
+        Log($"transcripts: {listed} {Trim(Redacted(transcripts), 400)}");
+        if (JsonNode.Parse(transcripts)?["value"]?.AsArray() is { Count: > 0 })
+        {
+            Log("recording: its transcript is already there");
+            return;
+        }
+
+        var (made, transcript) = await SendAsync(HttpMethod.Post, address, auth, new JsonObject { ["displayName"] = "anyfs-seed.vtt", ["languageTag"] = "en-US", ["transcriptType"] = "subtitle" });
+        Log($"transcript made: {made} {Trim(Redacted(transcript), 300)}");
+        Assert.IsTrue(made is 200 or 201, transcript);
+        var id = JsonNode.Parse(transcript)!["id"]!.GetValue<string>();
+        using var request = new HttpRequestMessage(HttpMethod.Put, $"{address}/{Uri.EscapeDataString(id)}/content") { Content = new StringContent(TranscriptVtt, Encoding.UTF8, "text/vtt") };
+        request.Headers.TryAddWithoutValidation("Authorization", auth);
+        using var put = await _http.SendAsync(request);
+        Log($"transcript content: {(int)put.StatusCode}");
+        Assert.IsTrue(put.IsSuccessStatusCode, await put.Content.ReadAsStringAsync());
+    }
+
+    /// <summary>An answer without the addresses in it that carry their own leave to read (a transcript's temporary download address).</summary>
+    private static string Redacted(string body) => System.Text.RegularExpressions.Regex.Replace(body, "(https?://[^\\s\"\\\\?]+)\\?[^\\s\"\\\\]*", "$1?…");
 
     // --- the saved messages --------------------------------------------------------------------------------------------
 

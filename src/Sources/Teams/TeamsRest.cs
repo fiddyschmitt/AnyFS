@@ -644,6 +644,88 @@ internal sealed class TeamsRest(Uri teamsApiHost, Func<TeamsService, string?, Ca
         }
     }
 
+    // --- a recording's file and its transcript, in its organiser's OneDrive ------------------------------------------------
+
+    public async Task<DriveEntry?> DriveItemAsync(DriveItemRef item, CancellationToken ct)
+    {
+        try
+        {
+            using var doc = ViaGraph
+                ? await GetAsync($"{GraphRoot()}/v1.0/drives/{Uri.EscapeDataString(item.DriveId)}/items/{Uri.EscapeDataString(item.ItemId)}", TeamsService.Graph, ct).ConfigureAwait(false)
+                : await GetAsync(DriveItemAddress(item), TeamsService.SharePoint, ct).ConfigureAwait(false);
+            return DriveEntryOf(doc.RootElement);
+        }
+        catch (VfsException ex) when (ex.Error == VfsError.NotFound)
+        {
+            return null;
+        }
+    }
+
+    private static string DriveItemAddress(DriveItemRef item) => $"{item.Site.TrimEnd('/')}/_api/v2.1/drives/{Uri.EscapeDataString(item.DriveId)}/items/{Uri.EscapeDataString(item.ItemId)}";
+
+    /// <summary>
+    /// A transcript as SharePoint keeps one with a video (the sandbox, December 2026): the file's <c>media/transcripts</c>
+    /// lists them (<c>id</c>, <c>isDefault</c>, <c>isVisible</c>, <c>createdDateTime</c>), and
+    /// <c>media/transcripts/{id}/streamContent?format=json</c> is one's <c>entries</c>: each a <c>text</c>, from
+    /// <c>startOffset</c> to <c>endOffset</c> (<c>hh:mm:ss</c>, with a fraction or none), said by
+    /// <c>speakerDisplayName</c>, which a transcript put there as WebVTT keeps in the text instead, as a voice tag.
+    /// </summary>
+    public async Task<Transcript?> TranscriptAsync(DriveItemRef item, string? transcriptId, CancellationToken ct)
+    {
+        var transcripts = $"{DriveItemAddress(item)}/media/transcripts";
+        try
+        {
+            if (transcriptId is not null && await EntriesAsync(transcriptId).ConfigureAwait(false) is { } named)
+            {
+                return named;
+            }
+
+            // none named (or the one named is gone): the default one, else the newest, of those shown
+            using var doc = await GetAsync(transcripts, TeamsService.SharePoint, ct).ConfigureAwait(false);
+            var chosen = Arr(doc.RootElement, "value")
+                .Where(t => OptionalBool(t, "isVisible") != false && !string.IsNullOrEmpty(Str(t, "id")) && Str(t, "id") != transcriptId)
+                .OrderByDescending(t => Bool(t, "isDefault")).ThenByDescending(t => Time(Str(t, "createdDateTime")) ?? DateTimeOffset.MinValue)
+                .Select(t => Str(t, "id")).FirstOrDefault();
+            return chosen is null ? null : await EntriesAsync(chosen).ConfigureAwait(false);
+        }
+        catch (VfsException ex) when (ex.Error == VfsError.NotFound)
+        {
+            return null;
+        }
+
+        async Task<Transcript?> EntriesAsync(string id)
+        {
+            try
+            {
+                using var doc = await GetAsync($"{transcripts}/{Uri.EscapeDataString(id)}/streamContent?format=json", TeamsService.SharePoint, ct).ConfigureAwait(false);
+                var cues = new List<TranscriptCue>();
+                foreach (var entry in Arr(doc.RootElement, "entries"))
+                {
+                    var text = Str(entry, "text")?.Trim();
+                    var speaker = NullIfEmpty(Str(entry, "speakerDisplayName")?.Trim());
+                    if (text is not null && speaker is null && TeamsText.Voice(text) is { } voiced)
+                    {
+                        (speaker, text) = voiced;
+                    }
+
+                    if (!string.IsNullOrEmpty(text))
+                    {
+                        cues.Add(new TranscriptCue(speaker, Offset(Str(entry, "startOffset")), Offset(Str(entry, "endOffset")), text));
+                    }
+                }
+
+                return new Transcript(cues);
+            }
+            catch (VfsException ex) when (ex.Error == VfsError.NotFound)
+            {
+                return null;
+            }
+        }
+
+        static TimeSpan Offset(string? value)
+            => TimeSpan.TryParse(value, CultureInfo.InvariantCulture, out var offset) && offset >= TimeSpan.Zero ? offset : TimeSpan.Zero;
+    }
+
     // a site's default library's Graph drive, by the site's address (null: it has none); kept, a failure not
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Task<string?>> _drives = new(StringComparer.OrdinalIgnoreCase);
 

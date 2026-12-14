@@ -465,6 +465,55 @@ public class TeamsLiveTests
         Assert.IsNotNull(session.InHand(TeamsService.Graph));
     }
 
+    /// <summary>
+    /// The seeded file in the tester's OneDrive where a recording would be, and its transcript, read as the source reads
+    /// a recording's by the drive and the id its message names: the file with a download address, the transcript's two
+    /// things said, each with its speaker. (The sandbox has no recorded meeting: the chat service takes a recording's
+    /// message from no client, so what a real one's message leads to is read here, and its message by the fake.)
+    /// </summary>
+    [TestMethod]
+    [Timeout(300_000)]
+    public async Task ARecordingsFileAndItsTranscriptAreReadFromOneDrive()
+    {
+        var (account, _) = Env();
+        var browser = BrowserLocator.Find(null, "ANYFS_TEAMS_BROWSER") ?? throw new AssertInconclusiveException("no browser for the web session");
+        var session = new TeamsWebSession(new Uri(TeamsCloud.Global.TeamsHost), browser, WebSignInTarget.ProfileFor("teams-browser", account, "ANYFS_TEAMS_PROFILES"), account, NullLogger.Instance);
+        await session.TokenAsync(TeamsService.Aggregator, interactive: false, _ => { }, CancellationToken.None);
+        var sharePoint = await session.TokenAsync(TeamsService.SharePoint, interactive: false, _ => { }, CancellationToken.None);
+        await using var rest = new TeamsRest(new Uri(TeamsCloud.Global.ApiHost), (s, _, c) => session.TokenAsync(s, interactive: false, _ => { }, c), 4, NullLogger.Instance,
+            sharePointHost: () => session.SharePointHost, inHand: session.InHand);
+
+        // the file's drive and its id there, as a recording's message names them
+        var host = $"https://{account.Split('@')[1].Split('.')[0]}-my.sharepoint.com";
+        using var http = new HttpClient();
+        using var ask = new HttpRequestMessage(HttpMethod.Get, $"{host}/personal/{account.Replace('@', '_').Replace('.', '_')}/_api/v2.0/drive/root:/{TeamsSandboxSeed.RecordingPath}?$select=id,parentReference");
+        ask.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", sharePoint);
+        using var answer = await http.SendAsync(ask);
+        if (answer.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            Assert.Inconclusive("the sandbox has no seeded recording file (run TeamsSandboxSeed with ANYFS_SEED_TEAMS=1)");
+        }
+
+        var named = System.Text.Json.Nodes.JsonNode.Parse(await answer.Content.ReadAsStringAsync())!;
+        var item = new DriveItemRef(host, named["parentReference"]!["driveId"]!.GetValue<string>(), named["id"]!.GetValue<string>());
+
+        var file = await rest.DriveItemAsync(item, CancellationToken.None);
+        Assert.IsNotNull(file);
+        Assert.AreEqual(("anyfs-seed-recording.mp4", true, true), (file.Name, file.Length > 0, file.DownloadUrl is not null));
+
+        var transcript = await rest.TranscriptAsync(item, null, CancellationToken.None);
+        Assert.IsNotNull(transcript, "the file's own transcript, none being named");
+        CollectionAssert.AreEqual(
+            new[]
+            {
+                new TranscriptCue("AnyFS Tester", TimeSpan.Zero, TimeSpan.FromSeconds(2), "Hello from the AnyFS seed."),
+                new TranscriptCue("AnyFS Tester", TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(4), "This is the second line."),
+            },
+            transcript.Cues.ToArray());
+        Assert.AreEqual(TeamsSandboxSeed.TranscriptVtt, Encoding.UTF8.GetString(TeamsText.TranscriptVtt(transcript)), "as captions, it is the WebVTT that was put there");
+        Assert.IsNull(await rest.TranscriptAsync(item with { ItemId = "01AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" }, null, CancellationToken.None), "a file that is not there has none");
+    }
+
     /// <summary>The seeded sandbox's files: the channel's folder of its team's library, a thread's and a chat's attachments.</summary>
     [TestMethod]
     [Timeout(300_000)]

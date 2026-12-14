@@ -158,8 +158,9 @@ public sealed partial class TeamsSource : SourceBase, ICountable
 
         // SharePoint's token (the files, the group sites) and Graph's (every group: GCC High's client mints one, Microsoft
         // 365's never, spike 18) are used while in hand and asked for behind the listings, never waited for in one
+        // (the files, the group sites; a recording's file in OneDrive and its transcript)
         var sought = new List<TeamsService>();
-        if (_settings.Files || _settings.Groups)
+        if (_settings.Files || _settings.Groups || _settings.Meetings)
         {
             sought.Add(TeamsService.SharePoint);
         }
@@ -370,7 +371,10 @@ public sealed partial class TeamsSource : SourceBase, ICountable
             ThreadFolder thread => thread.Thread.Any(m => m.Files.Count > 0),
             _ => false,
         };
-        if (_settings.Files && mayLackFiles && !Api.SharePointReady && !Api.GraphReady)
+
+        // and one whose recording has a file in OneDrive that nothing in hand could ask for its transcript (SharePoint's
+        // alone to give: Graph's token reads the files, not that)
+        if ((_settings.Files && mayLackFiles && !Api.SharePointReady && !Api.GraphReady) || folder is IRecordingsFolder { LacksTranscripts: true })
         {
             Kept.Cache.Unstamp(normalized);
             _lackingFiles.TryAdd(normalized, 0);
@@ -531,45 +535,43 @@ public sealed partial class TeamsSource : SourceBase, ICountable
         var (messages, note) = await ChatMessagesAsync(chat, ct).ConfigureAwait(false);
         var (attachments, names) = await AttachmentsAsync(messages, ct).ConfigureAwait(false);
         var now = (await StructureAsync(ct).ConfigureAwait(false)).Chats.FirstOrDefault(ch => ch.Id == chat.Id) ?? chat;
-        var (meeting, recordings, recorded) = await MeetingsAsync(now, messages, ct).ConfigureAwait(false);
-        var markdown = TeamsText.Chat(messages, ChatName(chat), NameOf, names with { Recordings = recorded }, DetailsOf(now, messages, note));
-        return new ChatParts(markdown, attachments, meeting, recordings);
+        var (meeting, recorded) = await MeetingsAsync(now, messages, ct).ConfigureAwait(false);
+        var markdown = TeamsText.Chat(messages, ChatName(chat), NameOf, names with { Recordings = recorded.Names, Transcripts = recorded.Transcripts }, DetailsOf(now, messages, note));
+        return new ChatParts(markdown, attachments, meeting, recorded.Files, recorded.LacksTranscripts);
     }
 
     /// <summary>A chat's attachments and recordings alone, for finding a file among them: no chat.md built (a folder of images opened is a find per image).</summary>
-    internal async Task<(IReadOnlyList<TmNode> Attachments, IReadOnlyList<TmNode> Recordings)> ChatFilesAsync(ChatInfo chat, CancellationToken ct)
+    internal async Task<(IReadOnlyList<TmNode> Attachments, RecordingFiles Recorded)> ChatFilesAsync(ChatInfo chat, CancellationToken ct)
     {
         var (messages, _) = await ChatMessagesAsync(chat, ct).ConfigureAwait(false);
         var (attachments, _) = await AttachmentsAsync(messages, ct).ConfigureAwait(false);
-        var (_, recordings, _) = await RecordingsAsync(messages, ct).ConfigureAwait(false);
-        return (attachments, recordings);
+        return (attachments, await RecordingsAsync(messages, ct).ConfigureAwait(false));
     }
 
     // a meeting recording's length, by its video's address (-1: the media service does not serve it), once asked
     private readonly ConcurrentDictionary<string, long> _mediaLengths = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// A chat's meetings (spec 7.9), from the chat and its newest messages: a meeting chat's meeting.md, where it names its
-    /// meeting, has held it or has a recording (null else); and its recordings, each a file of the length the media
-    /// service gives (one it does not serve is left out), with their names by their videos' addresses.
+    /// A chat's meetings (spec 7.9), from the chat and its messages: a meeting chat's meeting.md, where it names its
+    /// meeting, has held it or has a recording (null else); and its recordings and their transcripts
+    /// (<see cref="RecordingsAsync"/>).
     /// </summary>
-    private async Task<(byte[]? Meeting, IReadOnlyList<TmNode> Recordings, IReadOnlyDictionary<string, string> Names)> MeetingsAsync(
-        ChatInfo chat, IReadOnlyList<TeamsMessage> messages, CancellationToken ct)
+    private async Task<(byte[]? Meeting, RecordingFiles Recorded)> MeetingsAsync(ChatInfo chat, IReadOnlyList<TeamsMessage> messages, CancellationToken ct)
     {
-        var (recordings, nodes, files) = await RecordingsAsync(messages, ct).ConfigureAwait(false);
+        var recorded = await RecordingsAsync(messages, ct).ConfigureAwait(false);
         if (chat.Kind != ChatKind.Meeting || !_settings.Meetings)
         {
-            return (null, nodes, files);
+            return (null, recorded);
         }
 
         var calls = TeamsMeetings.Calls(messages);
-        if (chat.Meeting is null && calls.Count == 0 && recordings.Count == 0)
+        if (chat.Meeting is null && calls.Count == 0 && recorded.All.Count == 0)
         {
-            return (null, nodes, files);
+            return (null, recorded);
         }
 
         var organiser = await OrganiserAsync(chat.Meeting?.OrganizerId, ct).ConfigureAwait(false);
-        return (TeamsText.Meeting(ChatName(chat), chat.Meeting, organiser, calls, recordings, files, TeamsLinks.Chat(LinkHost, chat)), nodes, files);
+        return (TeamsText.Meeting(ChatName(chat), chat.Meeting, organiser, calls, recorded.All, recorded.Names, TeamsLinks.Chat(LinkHost, chat), recorded.Transcripts), recorded);
     }
 
     /// <summary>A meeting's organiser by name: their object id as an mri, looked up once ("you" for the account; an id where the lookup names no one).</summary>
@@ -592,29 +594,162 @@ public sealed partial class TeamsSource : SourceBase, ICountable
 
     /// <summary>
     /// A conversation's meeting recordings (a chat's, or a channel post's): each a file of the length the media service
-    /// gives (one it does not serve is left out), with their names by their videos' addresses; none with Meetings off.
+    /// gives, or of its file's in its organiser's OneDrive where the media service serves none (one neither has is left
+    /// out); and each one's transcript where its file has one, as WebVTT and as Markdown beside it. With their names by
+    /// their recordings; none with Meetings off.
     /// </summary>
-    internal async Task<(IReadOnlyList<MeetingRecording> All, IReadOnlyList<TmNode> Files, IReadOnlyDictionary<string, string> Names)> RecordingsAsync(
-        IReadOnlyList<TeamsMessage> messages, CancellationToken ct)
+    internal async Task<RecordingFiles> RecordingsAsync(IReadOnlyList<TeamsMessage> messages, CancellationToken ct)
     {
-        if (!_settings.Meetings)
+        var recordings = _settings.Meetings ? TeamsMeetings.Recordings(messages) : [];
+        if (recordings.Count == 0)
         {
-            return ([], [], new Dictionary<string, string>());
+            return RecordingFiles.None;
         }
 
-        var recordings = TeamsMeetings.Recordings(messages);
-        var served = new List<(MeetingRecording Recording, long Length)>();
+        // a recording's file in its organiser's OneDrive, and its transcript there, once what reads them is in hand (asked
+        // for and waited for; left out where none comes, the folder listed afresh when one does)
+        var inDrive = recordings.Any(r => r.Drive is not null);
+        var drive = inDrive && await FilesReadyAsync(ct).ConfigureAwait(false);
+        if (inDrive && !Api.SharePointReady)
+        {
+            // Graph's token reads the file, and only SharePoint's its transcript: asked for behind the listings
+            SeekTokens();
+        }
+        var served = new List<(MeetingRecording Recording, long? Length, bool FromDrive, Transcript? Transcript)>();
         foreach (var recording in recordings)
         {
-            if (await MediaLengthAsync(recording.Video, ct).ConfigureAwait(false) is { } length)
+            // the media service's copy where the message names one it serves, else the file in OneDrive
+            var length = recording.Video is { } video ? await MediaLengthAsync(video, ct).ConfigureAwait(false) : null;
+            var fromDrive = false;
+            if (length is null && drive && recording.Drive is { } file && await DriveLengthAsync(file, ct).ConfigureAwait(false) is { } found)
             {
-                served.Add((recording, length));
+                (length, fromDrive) = (found, true);
+            }
+
+            var transcript = drive && recording.Drive is { } item ? await TranscriptAsync(item, recording.TranscriptId, ct).ConfigureAwait(false) : null;
+            if (length is not null || transcript is not null)
+            {
+                served.Add((recording, length, fromDrive, transcript));
             }
         }
 
         var names = TeamsNames.Unique(served.Select(s => RecordingName(s.Recording)).ToList());
-        var files = served.Select((s, i) => (s.Recording.Video, Name: names[i])).ToDictionary(f => f.Video, f => f.Name, StringComparer.Ordinal);
-        return (recordings, served.Select((s, i) => (TmNode)new RecordingFile(names[i], s.Recording.Video, s.Length, s.Recording.At)).ToList(), files);
+        var nodes = new List<TmNode>();
+        var files = new Dictionary<string, string>(StringComparer.Ordinal);
+        var transcripts = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (var i = 0; i < served.Count; i++)
+        {
+            var (recording, length, fromDrive, transcript) = served[i];
+            if (length is { } bytes)
+            {
+                nodes.Add(fromDrive ? new DriveRecordingFile(names[i], recording.Drive!, bytes, recording.At) : new RecordingFile(names[i], recording.Video!, bytes, recording.At));
+                files[recording.Key] = names[i];
+            }
+
+            if (transcript is not null)
+            {
+                // beside the video and of its name: a player shows the one with the other, and the Markdown reads on its own
+                var stem = names[i][..^".mp4".Length];
+                nodes.Add(new MarkdownFile(stem + ".vtt", TeamsText.TranscriptVtt(transcript), recording.At));
+                nodes.Add(new MarkdownFile(stem + ".md", TeamsText.TranscriptMarkdown(recording, transcript), recording.At));
+                transcripts[recording.Key] = stem + ".md";
+            }
+        }
+
+        return new RecordingFiles(recordings, nodes, files, transcripts) { LacksTranscripts = inDrive && !Api.SharePointReady };
+    }
+
+    /// <summary>
+    /// The length of a recording's file in OneDrive, kept; null where it is gone or the account may not read it (kept so
+    /// too, unless it could not be reached).
+    /// </summary>
+    private async Task<long?> DriveLengthAsync(DriveItemRef item, CancellationToken ct)
+    {
+        var key = $"drive:{item.Site}/{item.DriveId}/{item.ItemId}";
+        if (_mediaLengths.TryGetValue(key, out var known))
+        {
+            return known > 0 ? known : null;
+        }
+
+        try
+        {
+            var length = await Api.DriveItemAsync(item, ct).ConfigureAwait(false) is { IsFolder: false, Length: > 0 } entry ? entry.Length : -1;
+            _mediaLengths[key] = length;
+            return length > 0 ? length : null;
+        }
+        catch (VfsException ex)
+        {
+            Logger.LogInformation("teams: a meeting recording in OneDrive is left out ({Error})", ex.Message);
+            if (ex.Error is VfsError.NotFound or VfsError.AccessDenied)
+            {
+                _mediaLengths[key] = -1;
+            }
+
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// A recording's transcript, read from its file in OneDrive with SharePoint's token (Microsoft Graph has none for a
+    /// file) and kept a day; null where it has none, or the account may not read it (not asked again for a walk
+    /// interval, as a shared file that refuses the account is not).
+    /// </summary>
+    private async Task<Transcript?> TranscriptAsync(DriveItemRef item, string? id, CancellationToken ct)
+    {
+        if (!Api.SharePointReady)
+        {
+            return null;
+        }
+
+        var key = $"transcript:{item.Site}/{item.DriveId}/{item.ItemId}/{id}";
+        if (_sharedRefused.TryGetValue(key, out var until) && DateTimeOffset.UtcNow < until)
+        {
+            return null;
+        }
+
+        try
+        {
+            return (await Cache.GetAsync(key, ReadWholeEvery, async c => new[] { await Api.TranscriptAsync(item, id, c).ConfigureAwait(false) }, ct).ConfigureAwait(false))[0];
+        }
+        catch (VfsException ex) when (ex.Error is VfsError.AccessDenied or VfsError.Unavailable or VfsError.IoError)
+        {
+            var span = ex.Error != VfsError.Unavailable && _settings.WalkEvery > TimeSpan.Zero ? _settings.WalkEvery : _settings.Refresh;
+            _sharedRefused[key] = DateTimeOffset.UtcNow + span;
+            Logger.LogInformation("teams: a recording's transcript could not be read and is left out ({Error}); not asked for again for {Minutes:F0} min", ex.Message, span.TotalMinutes);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// A recording's file in OneDrive, read in ranges through a download address fetched now; one that lapses mid-read
+    /// (about an hour) is fetched again.
+    /// </summary>
+    internal async Task<IVfsFile> OpenDriveItemAsync(DriveItemRef item, string name, long length, CancellationToken ct)
+    {
+        var entry = await Api.DriveItemAsync(item, ct).ConfigureAwait(false) ?? throw VfsException.NotFound(name);
+        var address = entry.DownloadUrl ?? throw VfsException.Unavailable($"OneDrive gave no download address for '{name}'");
+        return new RandomAccessOverStream(entry.Length > 0 ? entry.Length : length, async (offset, openCt) =>
+        {
+            HttpResponseMessage response;
+            try
+            {
+                response = await Api.ContentAsync(address, offset, openCt).ConfigureAwait(false);
+            }
+            catch (VfsException ex) when (ex.Error == VfsError.AccessDenied)
+            {
+                var again = await Api.DriveItemAsync(item, openCt).ConfigureAwait(false) ?? throw VfsException.NotFound(name);
+                address = again.DownloadUrl ?? throw VfsException.Unavailable($"OneDrive gave no download address for '{name}'");
+                response = await Api.ContentAsync(address, offset, openCt).ConfigureAwait(false);
+            }
+
+            if (response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
+            {
+                response.Dispose();
+                return Stream.Null;
+            }
+
+            return await ResponseStream.FromOffsetAsync(response, offset, name, null, openCt).ConfigureAwait(false);
+        }, maxStreams: Math.Clamp(_settings.Concurrency, 1, 8), maxSkipBytes: 1 << 20);
     }
 
     /// <summary>A recording's file name: as Teams named it, else its time and title; an MP4's, as the media service serves it.</summary>
@@ -1308,7 +1443,12 @@ public sealed partial class TeamsSource : SourceBase, ICountable
             _lackingFiles.TryRemove(path, out _);
             try
             {
-                await Kept.Cache.RefreshAsync(path, ct).ConfigureAwait(false);
+                // and its attachments and recordings, whose own listings are kept apart: what the token opens is in them
+                var listed = await Kept.Cache.RefreshAsync(path, ct).ConfigureAwait(false);
+                foreach (var child in listed.Where(e => e.IsDirectory && e.Name is AttachmentsFolder.FolderName or RecordingsFolder.FolderName))
+                {
+                    await Kept.Cache.RefreshAsync(VfsPath.Join(path, child.Name), ct).ConfigureAwait(false);
+                }
             }
             catch (VfsException ex)
             {

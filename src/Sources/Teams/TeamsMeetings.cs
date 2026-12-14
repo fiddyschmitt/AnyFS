@@ -17,9 +17,28 @@ internal sealed record Attendee(string Name, TimeSpan? Time);
 
 /// <summary>
 /// A meeting's recording, from its <c>Media_CallRecording</c> message: its video as Teams' media service serves it
-/// (<c>amsVideo</c>, to the skype token: MP4, read in ranges), its title, its file name as Teams gave it, when and how long.
+/// (<c>amsVideo</c>, to the skype token: MP4, read in ranges) where the message names one, its title, its file name as
+/// Teams gave it, when and how long.
 /// </summary>
-internal sealed record MeetingRecording(string Video, string? Title, string? FileName, DateTimeOffset? At, TimeSpan? Length, string? CallId);
+internal sealed record MeetingRecording(string? Video, string? Title, string? FileName, DateTimeOffset? At, TimeSpan? Length, string? CallId)
+{
+    /// <summary>The recording's file in the organiser's OneDrive, where the message names it (<c>onedriveForBusinessVideo</c>, else the transcript's item).</summary>
+    public DriveItemRef? Drive { get; init; }
+
+    /// <summary>Its transcript's id on that file, where the message names one (<c>onedriveForBusinessTranscript</c>).</summary>
+    public string? TranscriptId { get; init; }
+
+    /// <summary>What tells it from another recording: Teams' own id for it where the message gives one, else its video's address, else its file.</summary>
+    public string Key { get; init; } = Video ?? "";
+}
+
+/// <summary>A file in SharePoint or OneDrive by its drive and its id there (as a recording's message names it), on <paramref name="Site"/>, the host's address.</summary>
+internal sealed record DriveItemRef(string Site, string DriveId, string ItemId);
+
+/// <summary>A meeting's transcript: what was said, in order, each with who said it (where told) and from when to when in the recording.</summary>
+internal sealed record Transcript(IReadOnlyList<TranscriptCue> Cues);
+
+internal sealed record TranscriptCue(string? Speaker, TimeSpan Start, TimeSpan End, string Text);
 
 /// <summary>
 /// A conversation's meetings and recordings, from its messages (spec 7.9), as a GCC High tenant's are shaped (the work
@@ -53,7 +72,12 @@ internal static class TeamsMeetings
         return calls.Values.OrderByDescending(c => c.Ended ?? c.Started ?? DateTimeOffset.MinValue).ToList();
     }
 
-    /// <summary>The recordings whose video the media service serves, newest first, each once (by its video's address; its latest message's word).</summary>
+    /// <summary>
+    /// The recordings that name where they are (the media service's video, the file in the organiser's OneDrive, or both),
+    /// newest first, each once: by Teams' own id for the recording where its messages give one (a recording has a message
+    /// as it starts, as it goes and when it is done, and the last says the most), else by its video's address or its
+    /// file. A later message's word stands; what only an earlier one says is kept.
+    /// </summary>
     public static IReadOnlyList<MeetingRecording> Recordings(IEnumerable<TeamsMessage> messages)
     {
         var recordings = new Dictionary<string, MeetingRecording>(StringComparer.Ordinal);
@@ -67,20 +91,44 @@ internal static class TeamsMeetings
 
             var recording = Child(root, "URIObject") ?? root;
             var content = Child(recording, "RecordingContent");
-            var video = Children(content, "item").FirstOrDefault(i => string.Equals(i.Attribute("type")?.Value, "amsVideo", StringComparison.OrdinalIgnoreCase))?.Attribute("uri")?.Value;
-            if (string.IsNullOrWhiteSpace(video))
+            XElement? Item(string type) => Children(content, "item").FirstOrDefault(i => string.Equals(Attribute(i, "type"), type, StringComparison.OrdinalIgnoreCase));
+            var video = Attribute(Item("amsVideo"), "uri");
+            var transcript = Item("onedriveForBusinessTranscript");
+            var drive = DriveOf(Item("onedriveForBusinessVideo")) ?? DriveOf(transcript);
+            if (video is null && drive is null)
             {
                 continue;
             }
 
-            var callId = Children(Child(recording, "Identifiers"), "Id")
-                .FirstOrDefault(i => string.Equals(i.Attribute("type")?.Value, "callId", StringComparison.OrdinalIgnoreCase))?.Attribute("value")?.Value;
-            recordings[video] = new MeetingRecording(video, Text(recording, "Title"), Child(recording, "OriginalName")?.Attribute("v")?.Value,
-                Time(content?.Attribute("timestamp")?.Value) ?? message.Composed, Length(content?.Attribute("duration")?.Value), callId);
+            string? Identifier(string type) => Attribute(Children(Child(recording, "Identifiers"), "Id")
+                .FirstOrDefault(i => string.Equals(Attribute(i, "type"), type, StringComparison.OrdinalIgnoreCase)), "value");
+            var key = Identifier("AMSDocumentID") ?? video ?? $"drive:{drive!.DriveId}/{drive.ItemId}";
+            recordings.TryGetValue(key, out var before);
+            recordings[key] = new MeetingRecording(video ?? before?.Video, Text(recording, "Title") ?? before?.Title, Attribute(Child(recording, "OriginalName"), "v") ?? before?.FileName,
+                Time(Attribute(content, "timestamp")) ?? before?.At ?? message.Composed, Length(Attribute(content, "duration")) ?? before?.Length, Identifier("callId") ?? before?.CallId)
+            {
+                Drive = drive ?? before?.Drive,
+                TranscriptId = Attribute(transcript, "id") ?? before?.TranscriptId,
+                Key = key,
+            };
         }
 
         return recordings.Values.OrderByDescending(r => r.At ?? DateTimeOffset.MinValue).ToList();
     }
+
+    /// <summary>
+    /// The file an item of a recording names: its drive and its id there (<c>driveId</c>, <c>driveItemId</c>), on the host
+    /// of its address (<c>uri</c>), which must be a SharePoint or OneDrive one over https; null where it names none.
+    /// </summary>
+    private static DriveItemRef? DriveOf(XElement? item)
+        => Attribute(item, "driveId") is { } drive && Attribute(item, "driveItemId") is { } id
+            && Uri.TryCreate(Attribute(item, "uri"), UriKind.Absolute, out var address) && address.Scheme == Uri.UriSchemeHttps && TeamsServices.IsSharePointHost(address.Host)
+            ? new DriveItemRef($"https://{address.Host}", drive, id)
+            : null;
+
+    /// <summary>An attribute's value by its name in either case; null where it has none or an empty one.</summary>
+    private static string? Attribute(XElement? element, string name)
+        => element?.Attributes().FirstOrDefault(a => a.Name.LocalName.Equals(name, StringComparison.OrdinalIgnoreCase))?.Value.Trim() is { Length: > 0 } value ? value : null;
 
     /// <summary>A message's markup as one XML element (it holds several at its top); null where it is none or does not parse.</summary>
     private static XElement? Markup(string? content)

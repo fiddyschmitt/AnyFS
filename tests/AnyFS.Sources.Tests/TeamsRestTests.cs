@@ -991,6 +991,53 @@ public class TeamsRestTests
     }
 
     [TestMethod]
+    public async Task ARecordingsFileAndItsTranscriptAreReadFromOneDriveWithSharePointsToken()
+    {
+        // as SharePoint answers for a video in OneDrive (the sandbox, December 2026): the file, its transcripts, one's entries;
+        // a transcript Teams made names each entry's speaker, one put there as WebVTT keeps the speaker in the text
+        const string Entries = """
+            {"$schema":"http://stream.office.com/schemas/transcript.json","version":"1.0.0","type":"Transcript","entries":[
+              {"id":"a","text":"Hello everyone.","speakerId":"u1","speakerDisplayName":"Jane Doe","confidence":0.9,"startOffset":"00:00:01.5000000","endOffset":"00:00:04.0000000","hasBeenEdited":false},
+              {"id":"b","text":"  ","speakerDisplayName":"Jane Doe","startOffset":"00:00:05","endOffset":"00:00:06"},
+              {"id":"c","text":"<v John Roe>Thanks &amp; hello</v>","confidence":0.0,"startOffset":"00:01:05","endOffset":"00:01:07"}]}
+            """;
+        var service = new Scripted((request, _) => Uri.UnescapeDataString(request.RequestUri!.AbsolutePath) switch
+        {
+            "/_api/v2.1/drives/b!drive/items/01ITEM" => Json(HttpStatusCode.OK, """{"id":"01ITEM","name":"rec.mp4","size":123456,"lastModifiedDateTime":"2026-12-14T11:00:00Z","file":{"mimeType":"video/mp4"},"@content.downloadUrl":"https://t-my.sharepoint.com/personal/x/_layouts/15/download.aspx?UniqueId=1&tempauth=x"}"""),
+            "/_api/v2.1/drives/b!drive/items/01ITEM/media/transcripts" => Json(HttpStatusCode.OK, """
+                {"value":[{"id":"t-old","isDefault":false,"isVisible":true,"createdDateTime":"2026-12-13T00:00:00Z"},{"id":"t-hidden","isDefault":true,"isVisible":false,"createdDateTime":"2026-12-15T00:00:00Z"},
+                          {"id":"t-new","isDefault":false,"isVisible":true,"createdDateTime":"2026-12-14T00:00:00Z"}]}
+                """),
+            "/_api/v2.1/drives/b!drive/items/01ITEM/media/transcripts/t-1/streamContent" => Json(HttpStatusCode.OK, Entries),
+            "/_api/v2.1/drives/b!drive/items/01ITEM/media/transcripts/t-new/streamContent" => Json(HttpStatusCode.OK, """{"entries":[{"text":"The newest","startOffset":"00:00:00","endOffset":"00:00:02"}]}"""),
+            _ => Json(HttpStatusCode.NotFound, "{}"),
+        });
+        await using var rest = new TeamsRest(new Uri("https://teams.test"), (_, _, _) => Task.FromResult("token"), concurrency: 2, NullLogger.Instance, service,
+            sharePointHost: () => "t-my.sharepoint.com", inHand: s => s == TeamsService.SharePoint ? "token" : null);
+        var item = new DriveItemRef("https://t-my.sharepoint.com", "b!drive", "01ITEM");
+
+        var file = await rest.DriveItemAsync(item, CancellationToken.None);
+        Assert.AreEqual(("rec.mp4", 123456L, true), (file!.Name, file.Length, file.DownloadUrl is not null));
+        Assert.IsNull(await rest.DriveItemAsync(item with { ItemId = "gone" }, CancellationToken.None));
+
+        // the one the recording names
+        var named = await rest.TranscriptAsync(item, "t-1", CancellationToken.None);
+        CollectionAssert.AreEqual(
+            new[] { new TranscriptCue("Jane Doe", TimeSpan.FromSeconds(1.5), TimeSpan.FromSeconds(4), "Hello everyone."), new TranscriptCue("John Roe", TimeSpan.FromSeconds(65), TimeSpan.FromSeconds(67), "Thanks & hello") },
+            named!.Cues.ToArray(), "an entry with nothing said is left out; a speaker kept as a voice tag is read from it");
+
+        // none named, or the one named gone: the file's own, the newest of those shown (its default is hidden)
+        Assert.AreEqual("The newest", (await rest.TranscriptAsync(item, null, CancellationToken.None))!.Cues.Single().Text);
+        Assert.AreEqual("The newest", (await rest.TranscriptAsync(item, "t-gone", CancellationToken.None))!.Cues.Single().Text);
+        Assert.IsNull(await rest.TranscriptAsync(item with { ItemId = "none" }, null, CancellationToken.None), "a file with no transcript");
+
+        // SharePoint's token goes to SharePoint and OneDrive alone, whatever a message names
+        var ex = await Assert.ThrowsExactlyAsync<VfsException>(() => rest.TranscriptAsync(new DriveItemRef("https://files.example.com", "d", "i"), null, CancellationToken.None));
+        Assert.AreEqual(VfsError.AccessDenied, ex.Error);
+        Assert.IsTrue(service.Asked.All(host => host == "t-my.sharepoint.com"), string.Join(", ", service.Asked.Distinct()));
+    }
+
+    [TestMethod]
     public async Task ARostersPagesAreFollowedOnTheChatServicesOwnHostAndNoFurther()
     {
         var service = new Feeds();

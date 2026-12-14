@@ -1631,7 +1631,7 @@ public class TeamsSourceTests
         await using (var source = await StartAsync(fake))
         {
             CollectionAssert.AreEqual(new[] { "chat.md", "meeting.md" }, await NamesAsync(source, "Chats/Weekly sync"));
-            StringAssert.Contains(await TextAsync(source, "Chats/Weekly sync/meeting.md"), ": Weekly sync (59:15), not served by Teams' media service now\n");
+            StringAssert.Contains(await TextAsync(source, "Chats/Weekly sync/meeting.md"), ": Weekly sync (59:15), its video not served now\n");
         }
 
         fake.AddMedia(Video, [1, 2, 3]);
@@ -1642,6 +1642,157 @@ public class TeamsSourceTests
             StringAssert.Contains(await TextAsync(off, "Chats/Weekly sync/chat.md"), "*🎥 Meeting recording: Weekly sync (59:15)*");
             Assert.AreEqual(asked, fake.MediaCalls, "nothing asked of the media service");
         }
+    }
+
+    private static readonly DriveItemRef InOneDrive = new("https://contoso-my.sharepoint.com", "b!drive", "01ITEM");
+    private const string RecordingStem = "Weekly sync-20261030_100231-Meeting Recording";
+
+    /// <summary>
+    /// A recording's message whose video is the file in its organiser's OneDrive, with its transcript on that file, as a
+    /// finished recording's names them (a Microsoft 365 tenant's names no copy in the media service; a GCC High one's names
+    /// both, the work probe of 30-Oct-2026).
+    /// </summary>
+    private static string DriveRecording(DateTimeOffset at, string? transcriptId = "t-1", string? video = null, string host = "contoso-my.sharepoint.com")
+        => "<URIObject type=\"Video.2/CallRecording.1\" uri=\"\" url_thumbnail=\"\"><RecordingStatus status=\"Success\" code=\"200\"></RecordingStatus>"
+            + $"<Title>Weekly sync</Title><a href=\"https://{host}/:v:/rec\">Play</a><OriginalName v=\"{RecordingFile}\" />"
+            + "<Identifiers><Id type=\"callId\" value=\"call-1\" /><Id type=\"AMSDocumentID\" value=\"0-rec\" /></Identifiers>"
+            + $"<RecordingContent contentTypes=\"Recording+Transcript\" timestamp=\"{at:O}\" duration=\"0:59:15.20\"><item type=\"video\" uri=\"\" />"
+            + (video is null ? "" : $"<item type=\"amsVideo\" uri=\"{video}\" />")
+            + $"<item type=\"onedriveForBusinessVideo\" uri=\"https://{host}/personal/jane_contoso_com/Documents/Recordings/rec.mp4\" driveId=\"b!drive\" driveItemId=\"01ITEM\" />"
+            + (transcriptId is null ? "" : $"<item type=\"onedriveForBusinessTranscript\" uri=\"https://{host}/personal/jane_contoso_com/_api/v2.1/drives/b!drive/items/01ITEM/media/transcripts/{transcriptId}/content\" id=\"{transcriptId}\" driveId=\"b!drive\" driveItemId=\"01ITEM\" />")
+            + "</RecordingContent></URIObject>";
+
+    private static readonly Transcript Said = new(
+    [
+        new TranscriptCue("Jane Doe", TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(4), "Hello & welcome"),
+        new TranscriptCue("Jane Doe", TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(6), "to the  sync"),
+        new TranscriptCue("John Roe", TimeSpan.FromSeconds(65.5), TimeSpan.FromSeconds(67), "Thanks <all>"),
+        new TranscriptCue(null, new TimeSpan(1, 2, 3), new TimeSpan(1, 2, 3), "(music)"),
+    ]);
+
+    /// <summary>A meeting's chat whose recording is in its organiser's OneDrive, with a transcript.</summary>
+    private static (FakeTeams Fake, DateTimeOffset At, byte[] Video) RecordedInOneDrive(string? transcriptId = "t-1", string? ams = null)
+    {
+        var fake = new FakeTeams();
+        fake.AddPerson(Jane, "Jane Doe");
+        var started = Mid(10, 30);
+        var meeting = fake.AddChat(ChatKind.Meeting, "Weekly sync", [Jane, John], started);
+        fake.Post(meeting.Id, Jane, "Jane Doe", "<p>Agenda in the deck</p>", started.AddMinutes(-5));
+        fake.Post(meeting.Id, Jane, null, DriveRecording(started.AddSeconds(31), transcriptId, ams), started.AddSeconds(3800), messageType: "RichText/Media_CallRecording");
+        var video = Enumerable.Range(0, 200_000).Select(i => (byte)(i % 241)).ToArray();
+        fake.AddDriveItem(InOneDrive, "rec.mp4", video);
+        fake.AddTranscript(InOneDrive, "t-1", Said);
+        return (fake, started.AddSeconds(31), video);
+    }
+
+    [TestMethod]
+    public async Task ARecordingKeptInOneDriveIsPlayedFromThereAndItsTranscriptIsBesideIt()
+    {
+        var (fake, at, video) = RecordedInOneDrive();
+        await using var source = await StartAsync(fake);
+
+        // the video by the name Teams gave it, its transcript of that name as captions and as Markdown
+        var files = await ListEntriesAsync(source, "Chats/Weekly sync/recordings");
+        CollectionAssert.AreEqual(new[] { RecordingFile, RecordingStem + ".vtt", RecordingStem + ".md" }, files.Select(f => f.Name).ToArray());
+        Assert.AreEqual(video.Length, files[0].Length, "the file's length in OneDrive");
+        await using (var file = await source.OpenAsync($"Chats/Weekly sync/recordings/{RecordingFile}", VfsOpenMode.Read, CancellationToken.None))
+        {
+            var tail = new byte[1000];
+            await file.ReadFullyAsync(video.Length - 1000, tail, CancellationToken.None);
+            CollectionAssert.AreEqual(video[^1000..], tail, "read in ranges through its download address");
+        }
+
+        Assert.AreEqual(0, fake.MediaCalls, "the message names no copy in the media service: none asked for");
+        Assert.AreEqual(
+            "WEBVTT\n\n00:00:01.000 --> 00:00:04.000\n<v Jane Doe>Hello &amp; welcome</v>\n\n00:00:04.000 --> 00:00:06.000\n<v Jane Doe>to the sync</v>\n\n"
+            + "00:01:05.500 --> 00:01:07.000\n<v John Roe>Thanks &lt;all&gt;</v>\n\n01:02:03.000 --> 01:02:04.000\n(music)\n",
+            await TextAsync(source, $"Chats/Weekly sync/recordings/{RecordingStem}.vtt"), "a cue for each thing said, its speaker its voice; an end after its start");
+        Assert.AreEqual(
+            $"# Transcript: Weekly sync\n\n- Recorded: {Local(at)} (59:15)\n- Speakers (2): Jane Doe, John Roe\n\n"
+            + "**Jane Doe**  ·  0:00:01\n\nHello & welcome to the sync\n\n**John Roe**  ·  0:01:05\n\nThanks <all>\n\n**Someone**  ·  1:02:03\n\n(music)\n\n",
+            await TextAsync(source, $"Chats/Weekly sync/recordings/{RecordingStem}.md"), "what one person said on end is one paragraph");
+
+        // meeting.md and chat.md link both
+        StringAssert.Contains(await TextAsync(source, "Chats/Weekly sync/meeting.md"),
+            $"## Recordings\n\n- {Local(at)}: Weekly sync (59:15), [{RecordingFile}](<recordings/{RecordingFile}>), transcript [{RecordingStem}.md](<recordings/{RecordingStem}.md>)\n");
+        StringAssert.Contains(await TextAsync(source, "Chats/Weekly sync/chat.md"),
+            $"*🎥 Meeting recording: Weekly sync (59:15)* — [{RecordingFile}](<recordings/{RecordingFile}>) — transcript [{RecordingStem}.md](<recordings/{RecordingStem}.md>)");
+
+        // kept a day: listed again, neither asked for again
+        var asked = (fake.TranscriptCalls, fake.DriveItemCalls);
+        Assert.AreEqual(1, asked.TranscriptCalls);
+        await NamesAsync(source, "Chats/Weekly sync");
+        await NamesAsync(source, "Chats/Weekly sync/recordings");
+        Assert.AreEqual(asked.TranscriptCalls, fake.TranscriptCalls);
+    }
+
+    [TestMethod]
+    public async Task TheMediaServicesCopyIsPlayedWhereItServesOneAndARefusedTranscriptIsLeftOutAndAskedForOnce()
+    {
+        // a recording both keep (as a GCC High tenant's): the media service's copy, and no file asked of OneDrive
+        var (fake, _, _) = RecordedInOneDrive(ams: Video);
+        fake.AddMedia(Video, new byte[5000]);
+        fake.RefusedTranscripts.Add($"{InOneDrive.Site}|{InOneDrive.DriveId}|{InOneDrive.ItemId}");
+        await using var source = await StartAsync(fake);
+
+        var files = await ListEntriesAsync(source, "Chats/Weekly sync/recordings");
+        CollectionAssert.AreEqual(new[] { RecordingFile }, files.Select(f => f.Name).ToArray(), "a transcript the account may not read is left out");
+        Assert.AreEqual(5000, files[0].Length);
+        Assert.AreEqual(0, fake.DriveItemCalls);
+        StringAssert.Contains(await TextAsync(source, "Chats/Weekly sync/meeting.md"), $"[{RecordingFile}](<recordings/{RecordingFile}>)\n");
+
+        await NamesAsync(source, "Chats/Weekly sync");
+        await TextAsync(source, "Chats/Weekly sync/chat.md");
+        Assert.AreEqual(1, fake.TranscriptCalls, "not asked for again until the next walk");
+    }
+
+    [TestMethod]
+    public async Task ATranscriptShowsOnceSharePointsTokenComesAndAMessageThatNamesNoneGetsItsFilesOwn()
+    {
+        // Graph's token reads the file in OneDrive; a transcript is SharePoint's alone to give. The message names no transcript:
+        // the file's own is asked for
+        var (fake, _, video) = RecordedInOneDrive(transcriptId: null);
+        fake.SharePointReady = false;
+        fake.GraphReady = true;
+        var come = new TaskCompletionSource();
+        fake.SharePointComesWhenAsked = true;
+        fake.SeekHold = come.Task;
+        await using var source = await StartAsync(fake);
+
+        var files = await ListEntriesAsync(source, "Chats/Weekly sync/recordings");
+        CollectionAssert.AreEqual(new[] { RecordingFile }, files.Select(f => f.Name).ToArray(), "the video through Graph, no transcript yet");
+        Assert.AreEqual(video.Length, files[0].Length);
+        Assert.AreEqual(0, fake.TranscriptCalls, "not asked for without the token that reads it");
+
+        // the token comes: the chat is listed afresh, its transcript with it
+        come.SetResult();
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (!(await NamesAsync(source, "Chats/Weekly sync/recordings")).Contains(RecordingStem + ".md"))
+        {
+            Assert.IsTrue(DateTime.UtcNow < deadline, "the transcript did not show after the token came");
+            await Task.Delay(50);
+        }
+
+        StringAssert.Contains(await TextAsync(source, "Chats/Weekly sync/chat.md"), $" — transcript [{RecordingStem}.md](<recordings/{RecordingStem}.md>)");
+    }
+
+    [TestMethod]
+    public void ARecordingsMessagesAreOneRecordingThatNamesItsFileAndItsTranscriptWhereTheLastDoes()
+    {
+        TeamsMessage Message(string id, string markup, int minute)
+            => new(id, null, null, Jane, Mid(10, 30).AddMinutes(minute), "RichText/Media_CallRecording", markup, null);
+        const string Started = "<URIObject type=\"Video.2/CallRecording.1\"><RecordingStatus status=\"Initial\" code=\"200\"/><Title>Weekly sync</Title>"
+            + "<Identifiers><Id type=\"callId\" value=\"call-1\"/><Id type=\"AMSDocumentID\" value=\"0-rec\"/></Identifiers>"
+            + "<RecordingContent duration=\"0:10:00\"><item type=\"amsVideo\" uri=\"https://as-prod.asyncgw.teams.microsoft.com/v1/objects/0-rec/views/video\"/></RecordingContent></URIObject>";
+
+        // as it starts (the media service's copy alone), then done (its file and transcript in OneDrive): one recording, all three
+        var one = TeamsMeetings.Recordings([Message("1", Started, 1), Message("2", DriveRecording(Mid(10, 30)), 60)]).Single();
+        Assert.AreEqual((Video, InOneDrive, "t-1", "0-rec", TimeSpan.FromSeconds(3555.2)), (one.Video, one.Drive, one.TranscriptId, one.Key, one.Length), "the last message's word, and what only the first says");
+
+        // a file named on a host that is not SharePoint's or OneDrive's is no file to ask for; with no video either, no recording
+        Assert.AreEqual(0, TeamsMeetings.Recordings([Message("3", DriveRecording(Mid(10, 30), host: "files.example.com"), 2)]).Count);
+        var other = TeamsMeetings.Recordings([Message("4", DriveRecording(Mid(10, 30), transcriptId: null, video: Video, host: "files.example.com"), 3)]).Single();
+        Assert.AreEqual((Video, null, null), (other.Video, other.Drive, other.TranscriptId));
     }
 
     [TestMethod]

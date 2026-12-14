@@ -475,6 +475,52 @@ internal sealed class FakeTeams : ITeamsApi
             : throw new VfsException(VfsError.NotFound, "Teams (fake) has no such recording");
     }
 
+    private readonly Dictionary<string, Transcript> _transcripts = new(StringComparer.Ordinal);
+
+    /// <summary>A recording's file in its organiser's OneDrive, by its drive and id (kept in the fake library under its site, by its id).</summary>
+    public void AddDriveItem(DriveItemRef item, string name, byte[] bytes) => AddLibraryFile(item.Site, $"{item.DriveId}/{item.ItemId}/{name}", bytes);
+
+    /// <summary>A transcript on a recording's file, by its id there; a recording asked for none named gets its first.</summary>
+    public void AddTranscript(DriveItemRef item, string id, Transcript transcript) => _transcripts[$"{item.Site}|{item.DriveId}|{item.ItemId}|{id}"] = transcript;
+
+    /// <summary>The files (<c>site|drive|item</c>) whose transcripts refuse the account (a 403).</summary>
+    public HashSet<string> RefusedTranscripts { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>How many transcripts and OneDrive recordings were asked for.</summary>
+    public int TranscriptCalls { get; private set; }
+
+    public int DriveItemCalls { get; private set; }
+
+    /// <summary>As the live seam: with SharePoint's token or Graph's; one it does not have is gone.</summary>
+    public Task<DriveEntry?> DriveItemAsync(DriveItemRef item, CancellationToken ct)
+    {
+        SharePoint();
+        DriveItemCalls++;
+        var prefix = $"{item.Site}|{item.DriveId}/{item.ItemId}/";
+        var found = _library.FirstOrDefault(f => f.Key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
+        return Task.FromResult(found.Key is null ? null : new DriveEntry(found.Key[prefix.Length..], false, found.Value.Bytes.Length, found.Value.Modified, Download(found.Value.Site, found.Value.Path)));
+    }
+
+    /// <summary>As the live seam: SharePoint's token alone reads a transcript (Graph has none for a file).</summary>
+    public Task<Transcript?> TranscriptAsync(DriveItemRef item, string? transcriptId, CancellationToken ct)
+    {
+        TranscriptCalls++;
+        if (!SharePointReady)
+        {
+            throw TokenNotHandedOutException.Refusal(TeamsService.SharePoint);
+        }
+
+        var key = $"{item.Site}|{item.DriveId}|{item.ItemId}";
+        if (RefusedTranscripts.Contains(key))
+        {
+            throw VfsException.AccessDenied("Teams (fake) answered 403 for the transcript");
+        }
+
+        return Task.FromResult(transcriptId is not null && _transcripts.TryGetValue($"{key}|{transcriptId}", out var named)
+            ? named
+            : _transcripts.Where(t => t.Key.StartsWith(key + "|", StringComparison.Ordinal)).Select(t => t.Value).FirstOrDefault());
+    }
+
     private static string Download(string site, string path) => "https://download.test/" + Uri.EscapeDataString($"{site}|{path}");
 
     // --- groups --------------------------------------------------------------------------------------------------------

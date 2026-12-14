@@ -346,5 +346,22 @@ internal sealed record Person(string Mri, string DisplayName)
 internal sealed record ChatDetails(string? Link, ChatKind Kind, IReadOnlyList<string> Members, int MemberCount, DateTimeOffset? Started, string? StartedBy,
     bool External, bool Muted, IReadOnlyList<TeamsMessage> Pinned, string? Earlier = null);
 
-/// <summary>What a chat's folder holds: chat.md, its attachments, its meeting.md (a meeting chat's) and its recordings.</summary>
-internal sealed record ChatParts(byte[] Markdown, IReadOnlyList<TmNode> Attachments, byte[]? Meeting, IReadOnlyList<TmNode> Recordings);
+/// <summary>What a chat's folder holds: chat.md, its attachments, its meeting.md (a meeting chat's) and its recordings (with their transcripts).</summary>
+/// <param name="LacksTranscripts">A recording of it has a file in OneDrive whose transcript could not be asked for (<see cref="RecordingFiles.LacksTranscripts"/>).</param>
+internal sealed record ChatParts(byte[] Markdown, IReadOnlyList<TmNode> Attachments, byte[]? Meeting, IReadOnlyList<TmNode> Recordings, bool LacksTranscripts = false);
+
+/// <summary>
+/// A conversation's recordings as its recordings folder shows them: every recording its messages name, the files (a video
+/// each where one is served, and a transcript as WebVTT and as Markdown where its file has one), and the videos' and the
+/// Markdown transcripts' names by their recordings (<see cref="MeetingRecording.Key"/>), for the links to them.
+/// </summary>
+internal sealed record RecordingFiles(IReadOnlyList<MeetingRecording> All, IReadOnlyList<TmNode> Files, IReadOnlyDictionary<string, string> Names, IReadOnlyDictionary<string, string> Transcripts)
+{
+    public static readonly RecordingFiles None = new([], [], new Dictionary<string, string>(), new Dictionary<string, string>());
+
+    /// <summary>
+    /// A recording has a file in OneDrive, and SharePoint's token, which alone reads a transcript, was not in hand: the
+    /// folder is listed afresh when it comes.
+    /// </summary>
+    public bool LacksTranscripts { get; init; }
+}

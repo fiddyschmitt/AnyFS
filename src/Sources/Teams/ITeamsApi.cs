@@ -102,6 +102,18 @@ internal interface ITeamsApi : IAsyncDisposable
     Task<long?> MediaLengthAsync(string address, CancellationToken ct);
 
     /// <summary>
+    /// A file by its drive and its id there (a recording in its organiser's OneDrive), with a fresh download address; null
+    /// when it is gone. With SharePoint's token, else Graph's; refused for a host that is not SharePoint's or OneDrive's.
+    /// </summary>
+    Task<DriveEntry?> DriveItemAsync(DriveItemRef item, CancellationToken ct);
+
+    /// <summary>
+    /// A recording's transcript, from its file in OneDrive (SharePoint's token alone reads it): the one named by
+    /// <paramref name="transcriptId"/>, else its default one, else its newest; null where it has none (or none shown).
+    /// </summary>
+    Task<Transcript?> TranscriptAsync(DriveItemRef item, string? transcriptId, CancellationToken ct);
+
+    /// <summary>
     /// Whether SharePoint's token (and the tenant's host) is in hand now: what the files, the attachments and Other groups
     /// are read with first. Never a wait here: the page mints that token only as it gets round to it; a listing that needs
     /// it waits for the background ask (<see cref="SeekTokensAsync"/>) instead.

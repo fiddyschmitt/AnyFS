@@ -291,10 +291,12 @@ internal sealed class AttachmentsFolder(IReadOnlyList<TmNode> attachments, DateT
     public override Task<IReadOnlyList<TmNode>> ListAsync(TeamsSource source, CancellationToken ct) => Task.FromResult(attachments);
 }
 
-/// <summary>A chat's meeting recordings: a file each, read with the chat.</summary>
-internal sealed class RecordingsFolder(IReadOnlyList<TmNode> recordings, DateTimeOffset? modified) : TmFolder(FolderName, modified)
+/// <summary>A conversation's meeting recordings: a file each, and each one's transcript where it has one, read with the conversation.</summary>
+internal sealed class RecordingsFolder(IReadOnlyList<TmNode> recordings, DateTimeOffset? modified, bool lacksTranscripts = false) : TmFolder(FolderName, modified), IRecordingsFolder
 {
     public const string FolderName = "recordings";
+
+    public bool LacksTranscripts => lacksTranscripts;
 
     public override Task<IReadOnlyList<TmNode>> ListAsync(TeamsSource source, CancellationToken ct) => Task.FromResult(recordings);
 }
@@ -303,6 +305,18 @@ internal sealed class RecordingsFolder(IReadOnlyList<TmNode> recordings, DateTim
 internal sealed class RecordingFile(string name, string video, long length, DateTimeOffset? modified) : TmFile(name, length, modified)
 {
     public override Task<IVfsFile> OpenAsync(TeamsSource source, CancellationToken ct) => Task.FromResult(source.OpenMedia(video, Name, Entry.Length));
+}
+
+/// <summary>A meeting recording as its organiser's OneDrive has it (where Teams' media service serves none), read in ranges through a fresh download address.</summary>
+internal sealed class DriveRecordingFile(string name, DriveItemRef item, long length, DateTimeOffset? modified) : TmFile(name, length, modified)
+{
+    public override Task<IVfsFile> OpenAsync(TeamsSource source, CancellationToken ct) => source.OpenDriveItemAsync(item, Name, Entry.Length, ct);
+}
+
+/// <summary>A conversation's folder that shows its recordings: after it is listed, whether one's transcript could not be asked for (<see cref="RecordingFiles.LacksTranscripts"/>).</summary>
+internal interface IRecordingsFolder
+{
+    bool LacksTranscripts { get; }
 }
 
 /// <summary>
@@ -328,9 +342,11 @@ internal sealed class PostsFolder(TeamInfo team, ChannelInfo channel) : TmFolder
 /// their inline images) where it has any, and a channel meeting's <c>recordings</c>; built when the post itself is listed
 /// (not when its posts folder is). Its stamp for the walks is made of its messages (<see cref="TeamsStamps.Of"/>).
 /// </summary>
-internal sealed class ThreadFolder(TeamInfo team, ChannelInfo channel, string name, IReadOnlyList<TeamsMessage> thread) : TmFolder(name, thread[0].Composed)
+internal sealed class ThreadFolder(TeamInfo team, ChannelInfo channel, string name, IReadOnlyList<TeamsMessage> thread) : TmFolder(name, thread[0].Composed), IRecordingsFolder
 {
     public IReadOnlyList<TeamsMessage> Thread { get; } = thread;
+
+    public bool LacksTranscripts { get; private set; }
 
     /// <summary>A folder per thread, named by its time, its author and its first line, twins numbered.</summary>
     public static List<TmNode> Of(TeamsSource source, TeamInfo team, ChannelInfo channel, IReadOnlyList<IReadOnlyList<TeamsMessage>> threads)
@@ -342,19 +358,20 @@ internal sealed class ThreadFolder(TeamInfo team, ChannelInfo channel, string na
     public override async Task<IReadOnlyList<TmNode>> ListAsync(TeamsSource source, CancellationToken ct)
     {
         var (attachments, names) = await source.AttachmentsAsync(Thread, ct).ConfigureAwait(false);
-        var (_, recordings, recorded) = await source.RecordingsAsync(Thread, ct).ConfigureAwait(false);
+        var recorded = await source.RecordingsAsync(Thread, ct).ConfigureAwait(false);
+        LacksTranscripts = recorded.LacksTranscripts;
         var children = new List<TmNode>
         {
-            new MarkdownFile("post.md", TeamsText.Post(Thread, source.NameOf, names with { Recordings = recorded }, TeamsLinks.Post(source.LinkHost, team, channel, Thread)), Thread[0].Composed),
+            new MarkdownFile("post.md", TeamsText.Post(Thread, source.NameOf, names with { Recordings = recorded.Names, Transcripts = recorded.Transcripts }, TeamsLinks.Post(source.LinkHost, team, channel, Thread)), Thread[0].Composed),
         };
         if (attachments.Count > 0)
         {
             children.Add(new AttachmentsFolder(attachments, Thread[^1].Composed));
         }
 
-        if (recordings.Count > 0)
+        if (recorded.Files.Count > 0)
         {
-            children.Add(new RecordingsFolder(recordings, Thread[^1].Composed));
+            children.Add(new RecordingsFolder(recorded.Files, Thread[^1].Composed, recorded.LacksTranscripts));
         }
 
         return children;
@@ -380,15 +397,18 @@ internal sealed class ChatsFolder() : TmFolder(FolderName)
 /// is listed and the rest of its history read on, the listing waiting for it. Its stamp for the walks is the chat's
 /// version, once its history is whole (<see cref="TeamsSource.StampAsync"/>).
 /// </summary>
-internal sealed class ChatFolder(ChatInfo chat, string name) : TmFolder(name, chat.LastUpdated), IHistoryFolder
+internal sealed class ChatFolder(ChatInfo chat, string name) : TmFolder(name, chat.LastUpdated), IHistoryFolder, IRecordingsFolder
 {
     public ChatInfo Chat { get; } = chat;
 
     public string ThreadId => Chat.Id;
 
+    public bool LacksTranscripts { get; private set; }
+
     public override async Task<IReadOnlyList<TmNode>> ListAsync(TeamsSource source, CancellationToken ct)
     {
         var parts = await source.ChatAsync(Chat, ct).ConfigureAwait(false);
+        LacksTranscripts = parts.LacksTranscripts;
         var children = new List<TmNode> { new MarkdownFile("chat.md", parts.Markdown, Chat.LastUpdated) };
         if (parts.Attachments.Count > 0)
         {
@@ -402,7 +422,7 @@ internal sealed class ChatFolder(ChatInfo chat, string name) : TmFolder(name, ch
 
         if (parts.Recordings.Count > 0)
         {
-            children.Add(new RecordingsFolder(parts.Recordings, Chat.LastUpdated));
+            children.Add(new RecordingsFolder(parts.Recordings, Chat.LastUpdated, parts.LacksTranscripts));
         }
 
         return children;
@@ -423,6 +443,6 @@ internal sealed class ChatFolder(ChatInfo chat, string name) : TmFolder(name, ch
             return files.Attachments.Count > 0 ? new AttachmentsFolder(files.Attachments, Chat.LastUpdated) : null;
         }
 
-        return files.Recordings.Count > 0 ? new RecordingsFolder(files.Recordings, Chat.LastUpdated) : null;
+        return files.Recorded.Files.Count > 0 ? new RecordingsFolder(files.Recorded.Files, Chat.LastUpdated, files.Recorded.LacksTranscripts) : null;
     }
 }

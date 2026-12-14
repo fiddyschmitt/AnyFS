@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net;
 using System.Runtime.CompilerServices;
 using System.Text;
 using AngleSharp.Dom;
@@ -19,8 +20,11 @@ internal sealed record AttachmentNames(IReadOnlyDictionary<string, string> Image
 {
     public static readonly AttachmentNames None = new(new Dictionary<string, string>(), new Dictionary<string, string>());
 
-    /// <summary>Its meeting recordings' names in its recordings folder, by their videos' addresses.</summary>
+    /// <summary>Its meeting recordings' names in its recordings folder, each by its recording (<see cref="MeetingRecording.Key"/>).</summary>
     public IReadOnlyDictionary<string, string> Recordings { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>Its recordings' transcripts' names there (the Markdown ones), each by its recording.</summary>
+    public IReadOnlyDictionary<string, string> Transcripts { get; init; } = new Dictionary<string, string>();
 }
 
 internal static class TeamsText
@@ -29,7 +33,7 @@ internal static class TeamsText
     /// Bumped when what the Markdown files hold, or what the tree's folders are named, changes: the sizes in the listings
     /// a run before saved would no longer be the files', so they are not read back.
     /// </summary>
-    public const int Format = 3;
+    public const int Format = 4;
 
 
     // a message's Markdown body, by the message itself: a fetched page's messages are reused for every naming and build
@@ -253,7 +257,7 @@ internal static class TeamsText
     /// recordings folder.
     /// </summary>
     public static byte[] Meeting(string title, MeetingInfo? info, string? organiser, IReadOnlyList<MeetingCall> calls, IReadOnlyList<MeetingRecording> recordings,
-        IReadOnlyDictionary<string, string> files, string? link)
+        IReadOnlyDictionary<string, string> files, string? link, IReadOnlyDictionary<string, string>? transcripts = null)
     {
         var text = Start(link).Append("# ").Append(Clean(title)).Append("\n\n");
         if (info is not null)
@@ -310,12 +314,99 @@ internal static class TeamsText
             {
                 text.Append("- ").Append(Stamp(recording.At, "yyyy-MM-dd HH:mm") ?? "?").Append(recording.Title is { } name ? $": {Clean(name)}" : "")
                     .Append(recording.Length is { } length ? $" ({Duration(length)})" : "")
-                    .Append(files.TryGetValue(recording.Video, out var file) ? $", [{Escape(file)}](<recordings/{file}>)" : ", not served by Teams' media service now")
+                    .Append(files.TryGetValue(recording.Key, out var file) ? $", [{Escape(file)}](<recordings/{file}>)" : ", its video not served now")
+                    .Append(transcripts is not null && transcripts.TryGetValue(recording.Key, out var said) ? $", transcript [{Escape(said)}](<recordings/{said}>)" : "")
                     .Append('\n');
             }
         }
 
         return Encoding.UTF8.GetBytes(text.ToString());
+    }
+
+    /// <summary>
+    /// A recording's transcript as Markdown: what it is of, then what was said, in order: who (where the transcript tells)
+    /// and from when in the recording, what one person said on end run together as a paragraph.
+    /// </summary>
+    public static byte[] TranscriptMarkdown(MeetingRecording recording, Transcript transcript)
+    {
+        var text = new StringBuilder("# Transcript");
+        if ((recording.Title ?? recording.FileName) is { } title)
+        {
+            text.Append(": ").Append(Clean(title));
+        }
+
+        text.Append("\n\n");
+        if (recording.At is not null)
+        {
+            text.Append("- Recorded: ").Append(Stamp(recording.At, "yyyy-MM-dd HH:mm")).Append(recording.Length is { } length ? $" ({Duration(length)})" : "").Append('\n');
+        }
+
+        var speakers = transcript.Cues.Select(c => c.Speaker).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (speakers.Count > 0)
+        {
+            text.Append(CultureInfo.InvariantCulture, $"- Speakers ({speakers.Count:N0}): ").AppendJoin(", ", speakers.Select(Clean)).Append('\n');
+        }
+
+        text.Append('\n');
+        if (transcript.Cues.Count == 0)
+        {
+            text.Append("*Nothing was said.*\n");
+        }
+
+        for (var i = 0; i < transcript.Cues.Count;)
+        {
+            // what one speaker said on end: one paragraph, from where it began
+            var first = transcript.Cues[i];
+            var said = new StringBuilder(Clean(first.Text));
+            for (i++; i < transcript.Cues.Count && string.Equals(transcript.Cues[i].Speaker, first.Speaker, StringComparison.OrdinalIgnoreCase); i++)
+            {
+                said.Append(' ').Append(Clean(transcript.Cues[i].Text));
+            }
+
+            text.Append("**").Append(Clean(first.Speaker ?? "Someone")).Append("**  ·  ").Append(Offset(first.Start, false)).Append("\n\n").Append(said).Append("\n\n");
+        }
+
+        return Encoding.UTF8.GetBytes(text.ToString());
+    }
+
+    /// <summary>
+    /// A recording's transcript as WebVTT, for a player to show beside the video of the same name: a cue for each thing
+    /// said, from when to when, with who said it as the cue's voice.
+    /// </summary>
+    public static byte[] TranscriptVtt(Transcript transcript)
+    {
+        var text = new StringBuilder("WEBVTT\n");
+        foreach (var cue in transcript.Cues)
+        {
+            // a cue's end is after its start; its text is on one line, its markup's own characters written as WebVTT escapes them
+            var end = cue.End > cue.Start ? cue.End : cue.Start + TimeSpan.FromSeconds(1);
+            var said = Clean(cue.Text).Replace("&", "&amp;", StringComparison.Ordinal).Replace("<", "&lt;", StringComparison.Ordinal).Replace(">", "&gt;", StringComparison.Ordinal);
+            text.Append('\n').Append(Offset(cue.Start, true)).Append(" --> ").Append(Offset(end, true)).Append('\n')
+                .Append(cue.Speaker is { } speaker ? $"<v {Clean(speaker).Replace('>', ' ')}>{said}</v>" : said).Append('\n');
+        }
+
+        return Encoding.UTF8.GetBytes(text.ToString());
+    }
+
+    /// <summary>A time into a recording: <c>h:mm:ss</c> for reading, <c>hh:mm:ss.fff</c> as WebVTT writes one.</summary>
+    private static string Offset(TimeSpan at, bool vtt)
+        => vtt
+            ? string.Create(CultureInfo.InvariantCulture, $"{(int)at.TotalHours:00}:{at.Minutes:00}:{at.Seconds:00}.{at.Milliseconds:000}")
+            : string.Create(CultureInfo.InvariantCulture, $"{(int)at.TotalHours}:{at.Minutes:00}:{at.Seconds:00}");
+
+    /// <summary>A transcript entry's text that is a WebVTT voice span (<c>&lt;v Jane Doe&gt;Hello&lt;/v&gt;</c>): who, and what was said; null for any other.</summary>
+    internal static (string Speaker, string Text)? Voice(string text)
+    {
+        var said = text.Trim();
+        if (!said.StartsWith("<v ", StringComparison.OrdinalIgnoreCase) || said.IndexOf('>', StringComparison.Ordinal) is not (> 3 and var close))
+        {
+            return null;
+        }
+
+        var speaker = said[3..close].Trim();
+        var rest = said[(close + 1)..];
+        rest = rest.EndsWith("</v>", StringComparison.OrdinalIgnoreCase) ? rest[..^4] : rest;
+        return speaker.Length == 0 ? null : (speaker, WebUtility.HtmlDecode(rest).Trim());
     }
 
     /// <summary>A span of time: its start, its end (the time alone on the same day), and how long it lasted.</summary>
@@ -340,11 +431,12 @@ internal static class TeamsText
             }
 
             return $"*🎥 Meeting recording{(recording.Title is { } title ? $": {Clean(title)}" : "")}{(recording.Length is { } length ? $" ({Duration(length)})" : "")}*"
-                + (attachments.Recordings.TryGetValue(recording.Video, out var file) ? $" — [{Escape(file)}](<recordings/{file}>)" : "");
+                + (attachments.Recordings.TryGetValue(recording.Key, out var file) ? $" — [{Escape(file)}](<recordings/{file}>)" : "")
+                + (attachments.Transcripts.TryGetValue(recording.Key, out var said) ? $" — transcript [{Escape(said)}](<recordings/{said}>)" : "");
         }
 
         return message.MessageType.EndsWith("Media_CallTranscript", StringComparison.OrdinalIgnoreCase)
-            ? "*📝 A meeting transcript (Teams keeps it in the organiser's OneDrive).*"
+            ? "*📝 A meeting transcript (Teams keeps it in the organiser's OneDrive; a recording's is beside it in the recordings folder).*"
             : Linked(message, attachments, nameOf);
     }
 
