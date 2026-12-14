@@ -374,10 +374,24 @@ public sealed partial class TeamsSource : SourceBase, ICountable
 
         // and one whose recording has a file in OneDrive that nothing in hand could ask for its transcript (SharePoint's
         // alone to give: Graph's token reads the files, not that)
-        if ((_settings.Files && mayLackFiles && !Api.SharePointReady && !Api.GraphReady) || folder is IRecordingsFolder { LacksTranscripts: true })
+        var lacksTranscripts = folder is IRecordingsFolder { LacksTranscripts: true };
+        if ((_settings.Files && mayLackFiles && !Api.SharePointReady && !Api.GraphReady) || lacksTranscripts)
         {
             Kept.Cache.Unstamp(normalized);
             _lackingFiles.TryAdd(normalized, 0);
+
+            // The token that opens it may have come between this listing and its noting here, the folders noted before
+            // listed afresh already: then this one is, behind its answer. (A token is in hand before those are gone
+            // through, and this looks after noting itself, so one of the two finds it.)
+            if (Api.SharePointReady || (!lacksTranscripts && Api.GraphReady))
+            {
+                // once this listing has landed (a refresh asked for meanwhile joins it, and ends as it does)
+                Behind(ref _lateRelist, "listing afresh what a token opened meanwhile", async ct =>
+                {
+                    await Kept.Cache.RefreshAsync(normalized, ct).ConfigureAwait(false);
+                    await RelistAsync(ct).ConfigureAwait(false);
+                });
+            }
         }
 
         var files = children.OfType<TmFile>().Where(f => f is not MarkdownFile).ToList();
@@ -610,7 +624,10 @@ public sealed partial class TeamsSource : SourceBase, ICountable
         // for and waited for; left out where none comes, the folder listed afresh when one does)
         var inDrive = recordings.Any(r => r.Drive is not null);
         var drive = inDrive && await FilesReadyAsync(ct).ConfigureAwait(false);
-        if (inDrive && !Api.SharePointReady)
+
+        // looked at once: what is shown and whether it lacks a transcript must go by the same answer (the token comes when it comes)
+        var sharePoint = Api.SharePointReady;
+        if (inDrive && !sharePoint)
         {
             // Graph's token reads the file, and only SharePoint's its transcript: asked for behind the listings
             SeekTokens();
@@ -626,7 +643,7 @@ public sealed partial class TeamsSource : SourceBase, ICountable
                 (length, fromDrive) = (found, true);
             }
 
-            var transcript = drive && recording.Drive is { } item ? await TranscriptAsync(item, recording.TranscriptId, ct).ConfigureAwait(false) : null;
+            var transcript = drive && sharePoint && recording.Drive is { } item ? await TranscriptAsync(item, recording.TranscriptId, ct).ConfigureAwait(false) : null;
             if (length is not null || transcript is not null)
             {
                 served.Add((recording, length, fromDrive, transcript));
@@ -656,7 +673,13 @@ public sealed partial class TeamsSource : SourceBase, ICountable
             }
         }
 
-        return new RecordingFiles(recordings, nodes, files, transcripts) { LacksTranscripts = inDrive && !Api.SharePointReady };
+        // the token came while this was read: read again with it, rather than answer without the transcripts it opens
+        if (inDrive && !sharePoint && Api.SharePointReady)
+        {
+            return await RecordingsAsync(messages, ct).ConfigureAwait(false);
+        }
+
+        return new RecordingFiles(recordings, nodes, files, transcripts) { LacksTranscripts = inDrive && !sharePoint };
     }
 
     /// <summary>
@@ -696,26 +719,39 @@ public sealed partial class TeamsSource : SourceBase, ICountable
     /// </summary>
     private async Task<Transcript?> TranscriptAsync(DriveItemRef item, string? id, CancellationToken ct)
     {
-        if (!Api.SharePointReady)
-        {
-            return null;
-        }
-
         var key = $"transcript:{item.Site}/{item.DriveId}/{item.ItemId}/{id}";
-        if (_sharedRefused.TryGetValue(key, out var until) && DateTimeOffset.UtcNow < until)
+        bool Refused() => _sharedRefused.TryGetValue(key, out var until) && DateTimeOffset.UtcNow < until;
+        if (Refused())
         {
             return null;
         }
 
         try
         {
-            return (await Cache.GetAsync(key, ReadWholeEvery, async c => new[] { await Api.TranscriptAsync(item, id, c).ConfigureAwait(false) }, ct).ConfigureAwait(false))[0];
+            return (await Cache.GetAsync(key, ReadWholeEvery, async c =>
+            {
+                // the refusal is noted before the read ends, and looked for again as one begins: two listings of the
+                // conversation at once (a walk's and a client's) ask once between them, whichever comes second
+                if (Refused())
+                {
+                    throw VfsException.AccessDenied("the transcript was refused a moment ago");
+                }
+
+                try
+                {
+                    return new[] { await Api.TranscriptAsync(item, id, c).ConfigureAwait(false) };
+                }
+                catch (VfsException ex) when (ex.Error is VfsError.AccessDenied or VfsError.Unavailable or VfsError.IoError)
+                {
+                    var span = ex.Error != VfsError.Unavailable && _settings.WalkEvery > TimeSpan.Zero ? _settings.WalkEvery : _settings.Refresh;
+                    _sharedRefused[key] = DateTimeOffset.UtcNow + span;
+                    Logger.LogInformation("teams: a recording's transcript could not be read and is left out ({Error}); not asked for again for {Minutes:F0} min", ex.Message, span.TotalMinutes);
+                    throw;
+                }
+            }, ct).ConfigureAwait(false))[0];
         }
         catch (VfsException ex) when (ex.Error is VfsError.AccessDenied or VfsError.Unavailable or VfsError.IoError)
         {
-            var span = ex.Error != VfsError.Unavailable && _settings.WalkEvery > TimeSpan.Zero ? _settings.WalkEvery : _settings.Refresh;
-            _sharedRefused[key] = DateTimeOffset.UtcNow + span;
-            Logger.LogInformation("teams: a recording's transcript could not be read and is left out ({Error}); not asked for again for {Minutes:F0} min", ex.Message, span.TotalMinutes);
             return null;
         }
     }
@@ -1358,6 +1394,7 @@ public sealed partial class TeamsSource : SourceBase, ICountable
     // when the source stops
     private readonly object _behind = new();
     private Task _seek = Task.CompletedTask;
+    private Task _lateRelist = Task.CompletedTask;
 
     /// <summary>Starts work behind the listings unless the same work is still running or the source is stopping; a failure is logged, never thrown.</summary>
     private void Behind(ref Task running, string what, Func<CancellationToken, Task> work)
@@ -1743,7 +1780,7 @@ public sealed partial class TeamsSource : SourceBase, ICountable
         Task[] behind;
         lock (_behind)
         {
-            behind = [_seek, _myGroups.Building, _allGroups.Building, _sitesReading, _calls.Building, _activity.Building, _saved.Building, .. HistoryReads];
+            behind = [_seek, _lateRelist, _myGroups.Building, _allGroups.Building, _sitesReading, _calls.Building, _activity.Building, _saved.Building, .. HistoryReads];
         }
 
         try

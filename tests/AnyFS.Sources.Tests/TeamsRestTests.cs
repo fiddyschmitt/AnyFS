@@ -991,6 +991,19 @@ public class TeamsRestTests
     }
 
     [TestMethod]
+    public void AMeetingBegunOnTheSpotHasNoTimesOrKindOfItsOwn()
+    {
+        // as the sandbox's aggregator tells of a Meet-now meeting's chat (December 2026): both times the year 1, the kind a number
+        using var doc = JsonDocument.Parse("""
+            {"meetingInformation":{"subject":"AnyFS seed meeting","startTime":"0001-01-01T00:00:00Z","endTime":"0001-01-01T00:00:00Z","isCancelled":false,
+              "meetingJoinUrl":"https://teams.microsoft.com/l/meetup-join/x","organizerId":"me-oid","meetingType":5,"appointmentType":0}}
+            """);
+        var meeting = TeamsRest.MeetingOf(doc.RootElement);
+        Assert.IsNotNull(meeting);
+        Assert.AreEqual(("AnyFS seed meeting", null, null, null, "https://teams.microsoft.com/l/meetup-join/x"), (meeting.Subject, meeting.Start, meeting.End, meeting.Kind, meeting.JoinUrl));
+    }
+
+    [TestMethod]
     public async Task ARecordingsFileAndItsTranscriptAreReadFromOneDriveWithSharePointsToken()
     {
         // as SharePoint answers for a video in OneDrive (the sandbox, December 2026): the file, its transcripts, one's entries;

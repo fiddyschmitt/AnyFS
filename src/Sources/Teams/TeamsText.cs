@@ -33,7 +33,7 @@ internal static class TeamsText
     /// Bumped when what the Markdown files hold, or what the tree's folders are named, changes: the sizes in the listings
     /// a run before saved would no longer be the files', so they are not read back.
     /// </summary>
-    public const int Format = 4;
+    public const int Format = 5;
 
 
     // a message's Markdown body, by the message itself: a fetched page's messages are reused for every naming and build
@@ -425,9 +425,10 @@ internal static class TeamsText
     {
         if (message.MessageType.EndsWith("Media_CallRecording", StringComparison.OrdinalIgnoreCase))
         {
+            // a message of a recording that never said it was done (still going, or it failed)
             if (TeamsMeetings.Recordings([message]) is not [var recording])
             {
-                return "*🎥 A meeting recording.*";
+                return "*🎥 A meeting recording (not finished, as far as this message says).*";
             }
 
             return $"*🎥 Meeting recording{(recording.Title is { } title ? $": {Clean(title)}" : "")}{(recording.Length is { } length ? $" ({Duration(length)})" : "")}*"
@@ -681,9 +682,26 @@ internal static class TeamsText
     /// </summary>
     private static void Conversation(StringBuilder text, IReadOnlyList<TeamsMessage> messages, Func<string?, string> nameOf, AttachmentNames attachments, TeamsMessage? headed = null)
     {
+        // A recording has a message as it starts and one as it stops, for its video and again for its transcript, and a
+        // transcript a message of its own: five before the one that says it is done (the sandbox's, December 2026). With
+        // that one in the conversation the others say nothing more, and are left out: those of a call whose recording is
+        // finished, and a transcript's where the finished recording's line links it.
+        var finished = messages.Any(m => m.MessageType.Contains("Media_Call", StringComparison.OrdinalIgnoreCase)) ? TeamsMeetings.Recordings(messages) : [];
+        var recorded = finished.Select(r => r.CallId).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var transcribed = finished.Where(r => attachments.Transcripts.ContainsKey(r.Key)).Select(r => r.CallId).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        bool SaidByAnother(TeamsMessage message)
+            => message.MessageType.EndsWith("Media_CallTranscript", StringComparison.OrdinalIgnoreCase) ? TeamsMeetings.CallIdOf(message) is { } call && transcribed.Contains(call)
+                : message.MessageType.EndsWith("Media_CallRecording", StringComparison.OrdinalIgnoreCase) && recorded.Count > 0
+                    && TeamsMeetings.Recordings([message]).Count == 0 && TeamsMeetings.CallIdOf(message) is { } of && recorded.Contains(of);
+
         var any = false;
         foreach (var message in messages.Where(m => m.IsContent).OrderBy(m => m.Composed ?? DateTimeOffset.MinValue).ThenBy(m => m.Id, StringComparer.Ordinal))
         {
+            if (message.Deleted is null && SaidByAnother(message))
+            {
+                continue;
+            }
+
             any = true;
             text.Append("**").Append(Clean(Who(message, nameOf))).Append("**");
             if (message.Composed is not null)

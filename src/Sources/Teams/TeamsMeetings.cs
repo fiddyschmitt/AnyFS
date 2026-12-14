@@ -44,7 +44,7 @@ internal sealed record TranscriptCue(string? Speaker, TimeSpan Start, TimeSpan E
 /// A conversation's meetings and recordings, from its messages (spec 7.9), as a GCC High tenant's are shaped (the work
 /// probe, 30-Oct-2026): the markup read as XML, each part looked for by name in either case, what is missing left out.
 /// </summary>
-internal static class TeamsMeetings
+internal static partial class TeamsMeetings
 {
     /// <summary>The calls that ended, newest first, each once (by its call id).</summary>
     public static IReadOnlyList<MeetingCall> Calls(IEnumerable<TeamsMessage> messages)
@@ -57,9 +57,14 @@ internal static class TeamsMeetings
                 continue;
             }
 
+            // a Microsoft 365 tenant's details are one level down, meetingDetails within meetingDetails (the sandbox, December 2026)
             var details = Child(root, "meetingDetails");
+            details = Child(details, "meetingDetails") ?? details;
+
+            // who came: but for a bot with no name, which is the recorder (it is in the call for as long as it records)
             var attended = Children(Child(root, "partlist"), "part")
-                .Select(p => new Attendee(Text(p, "displayName") ?? Text(p, "name") ?? p.Attribute("identity")?.Value ?? "?", Length(Text(p, "duration"))))
+                .Where(p => Text(p, "displayName") is not null || !(Attribute(p, "identity") ?? Text(p, "name") ?? "").StartsWith("28:", StringComparison.Ordinal))
+                .Select(p => new Attendee(Text(p, "displayName") ?? Text(p, "name") ?? Attribute(p, "identity") ?? "?", Length(Text(p, "duration"))))
                 .ToList();
             // its start as Teams wrote it, else (a form it does not read) its end less the longest anyone stayed
             var longest = attended.Select(a => a.Time).Max();
@@ -117,6 +122,24 @@ internal static class TeamsMeetings
     }
 
     /// <summary>
+    /// The call a recording's or a transcript's message is of (its <c>callId</c>): a recording's among its identifiers, a
+    /// transcript's in its content, which is JSON with its quotes escaped; null where it names none.
+    /// </summary>
+    public static string? CallIdOf(TeamsMessage message)
+    {
+        if (message.MessageType.EndsWith("Media_CallTranscript", StringComparison.OrdinalIgnoreCase))
+        {
+            return message.Html is { } content && TranscriptCall().Match(content) is { Success: true } named ? named.Groups[1].Value : null;
+        }
+
+        var recording = Markup(message.Html) is { } root ? Child(root, "URIObject") ?? root : null;
+        return Attribute(Children(Child(recording, "Identifiers"), "Id").FirstOrDefault(i => string.Equals(Attribute(i, "type"), "callId", StringComparison.OrdinalIgnoreCase)), "value");
+    }
+
+    [System.Text.RegularExpressions.GeneratedRegex("""callId\\?"\s*:\s*\\?"([^"\\]+)""")]
+    private static partial System.Text.RegularExpressions.Regex TranscriptCall();
+
+    /// <summary>
     /// The file an item of a recording names: its drive and its id there (<c>driveId</c>, <c>driveItemId</c>), on the host
     /// of its address (<c>uri</c>), which must be a SharePoint or OneDrive one over https; null where it names none.
     /// </summary>
@@ -156,8 +179,9 @@ internal static class TeamsMeetings
 
     private static string? Text(XElement? parent, string name) => Child(parent, name)?.Value.Trim() is { Length: > 0 } text ? text : null;
 
+    /// <summary>A time as Teams writes one (ISO, or month/day/year as the sandbox's call messages have it), in UTC where it names no zone; a time not set (the year 1) is none.</summary>
     private static DateTimeOffset? Time(string? value)
-        => DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at) ? at : null;
+        => DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at) && at.Year > 1900 ? at : null;
 
     /// <summary>A length as Teams writes one: seconds (whole or not), <c>h:mm:ss</c>, or an XML duration (<c>PT1H2M</c>).</summary>
     internal static TimeSpan? Length(string? value)

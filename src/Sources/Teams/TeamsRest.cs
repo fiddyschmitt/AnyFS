@@ -127,10 +127,15 @@ internal sealed class TeamsRest(Uri teamsApiHost, Func<TeamsService, string?, Ca
         }
 
         var join = NullIfEmpty(Str(info, "meetingJoinUrl"));
-        return new MeetingInfo(NullIfEmpty(Str(info, "subject")), NullIfEmpty(Str(info, "location")), Time(Str(info, "startTime")), Time(Str(info, "endTime")),
+
+        // a meeting begun on the spot (Meet now) has no times of its own: the sandbox's gives the year 1 for both, and its
+        // kind as a number, which names nothing
+        static DateTimeOffset? Set(DateTimeOffset? time) => time is { Year: > 1900 } ? time : null;
+        static string? Named(string? kind) => string.IsNullOrWhiteSpace(kind) || kind.All(char.IsAsciiDigit) ? null : kind;
+        return new MeetingInfo(NullIfEmpty(Str(info, "subject")), NullIfEmpty(Str(info, "location")), Set(Time(Str(info, "startTime"))), Set(Time(Str(info, "endTime"))),
             Bool(info, "isCancelled"), join is not null && Uri.TryCreate(join, UriKind.Absolute, out var address) && address.Scheme == Uri.UriSchemeHttps ? join : null,
             NullIfEmpty(Str(info, "organizerId")), Recurrence(Obj(info, "eventRecurrencePattern"), Obj(info, "eventRecurrenceRange")),
-            NullIfEmpty(Str(info, "meetingType")) ?? NullIfEmpty(Str(info, "appointmentType")),
+            Named(Str(info, "meetingType")) ?? Named(Str(info, "appointmentType")),
             NullIfEmpty(Str(JsonValues(chat, "userMeetingInfo").FirstOrDefault(), "rsvpStatus")));
     }
 

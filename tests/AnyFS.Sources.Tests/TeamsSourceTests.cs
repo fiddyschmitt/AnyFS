@@ -1773,7 +1773,57 @@ public class TeamsSourceTests
             await Task.Delay(50);
         }
 
-        StringAssert.Contains(await TextAsync(source, "Chats/Weekly sync/chat.md"), $" — transcript [{RecordingStem}.md](<recordings/{RecordingStem}.md>)");
+        // and the chat itself, listed afresh in its turn (the two are listed one after the other, in no set order)
+        var linked = $" — transcript [{RecordingStem}.md](<recordings/{RecordingStem}.md>)";
+        while (!(await TextAsync(source, "Chats/Weekly sync/chat.md")).Contains(linked, StringComparison.Ordinal))
+        {
+            Assert.IsTrue(DateTime.UtcNow < deadline, "chat.md did not link the transcript after the token came");
+            await Task.Delay(50);
+        }
+    }
+
+    /// <summary>A recording's message as it starts or stops (the sandbox's, December 2026): its call, and no file or video yet.</summary>
+    private static string RecordingGoing(string status, string what)
+        => $"<URIObject format_version=\"1.1\" type=\"Video.2/CallRecording.1\" url_thumbnail=\"\" uri=\"\" version=\"1.0\"><RecordingStatus status=\"{status}\" code=\"0\"><amsErrorResult /></RecordingStatus>"
+            + "<SessionEndReason value=\"SessionStillOngoing\" /><Title>Weekly sync</Title><a href=\"\">Play</a><OriginalName v=\"Weekly sync-20261030_100231UTC-Meeting Recording.mp4\" />"
+            + "<Identifiers><Id type=\"callId\" value=\"call-1\" /><Id type=\"chunkIndex\" value=\"\" /><Id type=\"AMSDocumentID\" value=\"\" /></Identifiers>"
+            + $"<RecordingContent contentTypes=\"{what}\" timestamp=\"2026-10-30T10:02:31Z\" duration=\"0:00:00\" canVideoExpire=\"False\"><item type=\"video\" uri=\"\" /><item type=\"amsVideo\" uri=\"\" /><item type=\"amsTranscript\" uri=\"\" /></RecordingContent></URIObject>";
+
+    [TestMethod]
+    public async Task ARecordingsMessagesAlongTheWayAreLeftOutOnceItIsDone()
+    {
+        // as Teams writes a recording with a transcript: started (video, transcript), the transcript's own, stopped (both), done
+        var (fake, _, _) = RecordedInOneDrive();
+        var chat = (await fake.StructureAsync(CancellationToken.None)).Chats.Single();
+        var at = Mid(10, 30).AddSeconds(40);
+        fake.Post(chat.Id, Jane, null, RecordingGoing("Initial", "Recording"), at, messageType: "RichText/Media_CallRecording");
+        fake.Post(chat.Id, Jane, null, RecordingGoing("Initial", "Transcript"), at.AddSeconds(1), messageType: "RichText/Media_CallRecording");
+        fake.Post(chat.Id, Jane, null, "{\\\"scopeId\\\":\\\"call-1\\\",\\\"callId\\\":\\\"call-1\\\",\\\"isDeleted\\\":false,\\\"isExportedToOdsp\\\":true}", at.AddSeconds(2), messageType: "RichText/Media_CallTranscript");
+        fake.Post(chat.Id, Jane, null, RecordingGoing("ChunkFinished", "Transcript"), at.AddSeconds(90), messageType: "RichText/Media_CallRecording");
+        fake.Post(chat.Id, Jane, null, RecordingGoing("ChunkFinished", "Recording"), at.AddSeconds(91), messageType: "RichText/Media_CallRecording");
+        await using (var source = await StartAsync(fake))
+        {
+            var md = await TextAsync(source, "Chats/Weekly sync/chat.md");
+            Assert.AreEqual(1, md.Split("🎥").Length - 1, "the finished recording's line alone: " + md);
+            StringAssert.Contains(md, $"*🎥 Meeting recording: Weekly sync (59:15)* — [{RecordingFile}](<recordings/{RecordingFile}>) — transcript [{RecordingStem}.md](<recordings/{RecordingStem}.md>)");
+            Assert.IsFalse(md.Contains("📝", StringComparison.Ordinal), "the transcript's own message says nothing the recording's line does not");
+            CollectionAssert.AreEqual(new[] { RecordingFile, RecordingStem + ".vtt", RecordingStem + ".md" }, await NamesAsync(source, "Chats/Weekly sync/recordings"), "one recording, of all those messages");
+        }
+
+        // a transcript that cannot be shown keeps its message's line: it is all that says there is one
+        fake.RefusedTranscripts.Add($"{InOneDrive.Site}|{InOneDrive.DriveId}|{InOneDrive.ItemId}");
+        await using (var source = await StartAsync(fake))
+        {
+            var md = await TextAsync(source, "Chats/Weekly sync/chat.md");
+            Assert.AreEqual((1, 1), (md.Split("🎥").Length - 1, md.Split("📝").Length - 1), md);
+        }
+
+        // and a recording never said to be done shows as far as it got
+        var going = new FakeTeams();
+        var other = going.AddChat(ChatKind.Meeting, "Standup", [Jane], Mid(10, 30));
+        going.Post(other.Id, Jane, null, RecordingGoing("Initial", "Recording"), at, messageType: "RichText/Media_CallRecording");
+        await using var unfinished = await StartAsync(going);
+        StringAssert.Contains(await TextAsync(unfinished, "Chats/Standup/chat.md"), "*🎥 A meeting recording (not finished, as far as this message says).*");
     }
 
     [TestMethod]
@@ -1820,6 +1870,26 @@ public class TeamsSourceTests
         var call = TeamsMeetings.Calls([message]).Single();
         Assert.AreEqual((started, started.AddSeconds(3735), "Weekly sync", "jane@contoso.com", "Scheduled"), (call.Started, call.Ended, call.Subject, call.Organiser, call.Kind));
         Assert.AreEqual((started, started.AddHours(1)), (call.ScheduledStart, call.ScheduledEnd));
+    }
+
+    [TestMethod]
+    public void ACallAsAMicrosoft365TenantWritesItIsRead()
+    {
+        // as the sandbox's chat service wrote the end of a recorded Meet-now meeting (December 2026): its details one level
+        // down, a time not set given as the year 1, its start as month/day/year, and the recorder among those who came (a
+        // bot with no name, in the call for as long as it recorded)
+        const string Ended = "<ended/><partlist alt=\"\" count=\"2\"><part identity=\"8:orgid:30b2c664\"><name>8:orgid:30b2c664</name><displayName>AnyFS tester</displayName><duration>124</duration></part>"
+            + "<part identity=\"28:bdd75849-e0a6-4cce-8fc1-d7c0d4da43e5\"><name>28:bdd75849-e0a6-4cce-8fc1-d7c0d4da43e5</name><displayName></displayName><duration>124</duration></part></partlist>"
+            + "<meetingDetails><meetingDetails><organizerUpn>tester@contoso.com</organizerUpn><meetingType>MeetNow</meetingType><startTime>01/01/0001 00:00:00</startTime><endTime>01/01/0001 00:00:00</endTime>"
+            + "<hasEphemeralTranscript>false</hasEphemeralTranscript><isRecapEnabled>true</isRecapEnabled></meetingDetails></meetingDetails><callEventType>callEnded</callEventType>\n"
+            + "<conversationStartTime>12/14/2026 12:35:28</conversationStartTime>\n<conversationUrl>https://api.flightproxy.teams.microsoft.com/api/v2/ep/x/conv/y</conversationUrl>\n"
+            + "<callId>3d783ac6</callId>\n<wasGcpBotInvited>False</wasGcpBotInvited>";
+        var ended = new DateTimeOffset(2026, 12, 14, 12, 37, 32, TimeSpan.Zero);
+        var call = TeamsMeetings.Calls([new TeamsMessage("1", null, null, Jane, ended, "Event/Call", Ended, null)]).Single();
+
+        Assert.AreEqual((new DateTimeOffset(2026, 12, 14, 12, 35, 28, TimeSpan.Zero), ended, "tester@contoso.com", "MeetNow", "3d783ac6"), (call.Started, call.Ended, call.Organiser, call.Kind, call.CallId));
+        Assert.AreEqual((null, null), (call.ScheduledStart, call.ScheduledEnd), "a time not set is none");
+        CollectionAssert.AreEqual(new[] { new Attendee("AnyFS tester", TimeSpan.FromSeconds(124)) }, call.Attended.ToArray(), "the recorder is no attendee");
     }
 
     [TestMethod]

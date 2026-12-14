@@ -514,6 +514,71 @@ public class TeamsLiveTests
         Assert.IsNull(await rest.TranscriptAsync(item with { ItemId = "01AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" }, null, CancellationToken.None), "a file that is not there has none");
     }
 
+    /// <summary>
+    /// The sandbox's recorded meeting: "AnyFS seed meeting", held once by the tester alone with a spoken recording as its
+    /// microphone, recorded and transcribed (14-Dec-2026, by a rig that drives Teams on the web in a headless browser: no
+    /// call of a service records a meeting, so <see cref="TeamsSandboxSeed"/> cannot make one). Its chat's meeting.md,
+    /// its recording played from Teams' media service, and its transcript, as Teams made it, beside the recording as
+    /// captions and as Markdown. Inconclusive once the recording is gone (Teams deletes one after the tenant's days).
+    /// </summary>
+    [TestMethod]
+    [Timeout(300_000)]
+    public async Task ARecordedMeetingHasItsRecordingAndItsTranscript()
+    {
+        var (account, _) = Env();
+        await using var source = await StartAsync(account);
+        await SharePointServedAsync(source);
+        string? chat = null;
+        foreach (var folder in (await ChatFoldersAsync(source)).Where(c => c.StartsWith("Chats/AnyFS seed meeting", StringComparison.Ordinal)))
+        {
+            if ((await ListAsync(source, folder)).Any(e => e.Name == "recordings"))
+            {
+                chat = folder;
+                break;
+            }
+        }
+
+        if (chat is null)
+        {
+            Assert.Inconclusive("the sandbox has no recorded meeting (any more): hold one named 'AnyFS seed meeting', recorded and transcribed");
+        }
+
+        // the recording by the name Teams gave it, and its transcript of that name twice
+        var files = await ListAsync(source, $"{chat}/recordings");
+        var video = files.Single(f => f.Name.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase));
+        var stem = video.Name[..^4];
+        CollectionAssert.AreEquivalent(new[] { video.Name, stem + ".vtt", stem + ".md" }, files.Select(f => f.Name).ToArray());
+        Assert.IsTrue(video.Length > 100_000, $"a recording of a minute and a half: {video.Length} bytes");
+        await using (var file = await source.OpenAsync($"{chat}/recordings/{video.Name}", VfsOpenMode.Read, CancellationToken.None))
+        {
+            var head = new byte[12];
+            await file.ReadFullyAsync(0, head, CancellationToken.None);
+            Assert.AreEqual("ftyp", Encoding.ASCII.GetString(head, 4, 4), "an MP4");
+            var tail = new byte[64];
+            Assert.AreEqual(64, await file.ReadFullyAsync(file.Length - 64, tail, CancellationToken.None), "read at its end, in ranges");
+        }
+
+        var vtt = await TextAsync(source, $"{chat}/recordings/{stem}.vtt");
+        StringAssert.StartsWith(vtt, "WEBVTT\n\n00:00:");
+        Assert.IsTrue(vtt.Contains("<v AnyFS tester>", StringComparison.OrdinalIgnoreCase), "each cue's voice is who Teams heard");
+        var said = await TextAsync(source, $"{chat}/recordings/{stem}.md");
+        StringAssert.StartsWith(said, "# Transcript: AnyFS seed meeting\n\n- Recorded: ");
+        Assert.IsTrue(said.Contains("- Speakers (1): AnyFS tester\n\n**AnyFS tester**  ·  0:00:", StringComparison.OrdinalIgnoreCase), said);
+        Assert.IsTrue(said.Contains("weather", StringComparison.OrdinalIgnoreCase), "what was said, as Teams heard it");
+
+        // meeting.md: the times it was held as a Microsoft 365 tenant's messages give them, who came (the recorder is no
+        // attendee), and the recording with its transcript; a meeting begun on the spot has no schedule or kind of its own
+        var meeting = await TextAsync(source, $"{chat}/meeting.md");
+        StringAssert.Contains(meeting, "\n- Kind: Meet now\n- Attended (1): AnyFS tester (");
+        StringAssert.Contains(meeting, $", [{video.Name}](<recordings/{video.Name}>), transcript [{stem}.md](<recordings/{stem}.md>)\n");
+        Assert.IsFalse(meeting.Contains("0001-", StringComparison.Ordinal) || meeting.Contains("- Kind: 5", StringComparison.Ordinal) || meeting.Contains("28:", StringComparison.Ordinal), meeting);
+
+        // chat.md: the finished recording's line alone, of the six messages the recording and its transcript left
+        var text = await TextAsync(source, $"{chat}/chat.md");
+        Assert.AreEqual((1, 0), (text.Split("🎥").Length - 1, text.Split("📝").Length - 1), text);
+        StringAssert.Contains(text, $" — [{video.Name}](<recordings/{video.Name}>) — transcript [{stem}.md](<recordings/{stem}.md>)");
+    }
+
     /// <summary>The seeded sandbox's files: the channel's folder of its team's library, a thread's and a chat's attachments.</summary>
     [TestMethod]
     [Timeout(300_000)]
