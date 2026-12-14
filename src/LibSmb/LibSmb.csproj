@@ -7,12 +7,12 @@
   <PropertyGroup>
     <AssemblyName>LibSmb</AssemblyName>
     <RootNamespace>LibSmb</RootNamespace>
-    <Version>0.3.0</Version>
+    <Version>0.4.0</Version>
     <!-- what changed in this version, as NuGet.org shows it: rewritten with each version -->
-    <PackageReleaseNotes>0.3.0
-- An allocation below a file's end of file cuts the file to it, as NTFS does ([MS-FSA] 2.1.5.14.1). Windows makes TRUNCATE_EXISTING of an open and an allocation of zero, which was taken for a hint, so a shorter text written over a longer one kept the longer one's end. An allocation at or beyond the end changes nothing, and an open that may not write may not cut.
-- A file deleted as it closes, and one its client was still writing when the connection went, are ended with ISmbFile.AbandonAsync, which by default is the close. A file deleted as it closes was closed and then deleted, and a close that failed skipped the delete; the delete now follows whatever AbandonAsync does. A file system that stores a file when it closes implements it to keep nothing of the write.
-- SmbFileSystemError.Unavailable, for a file system whose store does not answer, fails the request with STATUS_HOST_UNREACHABLE: "The network location cannot be reached" on Windows, "Host is down" on Linux, "No route to host" on macOS, and each client carries on with the rest. A directory's listing and a lookup by name fail with it too, where a failed listing was answered as empty and a lookup as no such name. A directory that cannot be listed for another reason is still answered as empty, so the Windows shell's copy goes on.</PackageReleaseNotes>
+    <PackageReleaseNotes>0.4.0
+- A directory's listing starts with "." and "..", the directory itself and the one it is in, in every directory but the share's root, as on a Windows volume. An empty directory listed no entry at all, which Windows tells a program as "file not found": .NET and Explorer take that for an empty directory, Python's os.scandir, and shutil.copytree with it, for a failure. The two carry the directory's own times and cost the file system no call. A "." or ".." that a file system lists itself is left out, so neither shows twice.
+- SmbServerOptions.MaxOpenFiles (16,384 unless set) is the most files a connection holds open in the file system at once, and only an open that holds a file there counts: a directory's open, and an open of a file for its attributes, are not limited. Every open counted before, 16,384 at most for a connection, which carries every program of a client machine: one that held more directories than that open at once (.NET's recursive listing of a Windows volume does) was refused. Past the limit an open is refused with STATUS_TOO_MANY_OPENED_FILES, which Windows tells a program as ERROR_TOO_MANY_OPEN_FILES ("The system cannot open the file"), where it was STATUS_INSUFFICIENT_RESOURCES ("Insufficient system resources exist to complete the requested service").
+- A file opened at a READ, for an open that asked for no access to the data, is closed when its share is removed meanwhile, and the READ answered STATUS_FILE_CLOSED: it stayed open.</PackageReleaseNotes>
     <Product>LibSmb</Product>
     <IsPackable>true</IsPackable>
     <PackageId>LibSmb</PackageId>
