@@ -11,7 +11,9 @@ public class CookieJarTests
     /// A source that stops writes its session's cookies out while a request of it may still be ending, and a response's
     /// cookie lands in the jar then. .NET's own listing of a jar's cookies reads each path's without the lock a cookie is
     /// added under, and threw "Collection was modified" where one landed meanwhile: a SharePoint test's source failed
-    /// to stop so on CI (Ubuntu, 14-Dec-2026). The jar is asked again where that happens.
+    /// to stop so on CI (Ubuntu, 14-Dec-2026). The jar is asked again where that happens. Here cookies land from four
+    /// sides, each with a moment between its own, as responses do (ones that never paused would leave no asking a
+    /// chance: the first form of this test did that, and failed on CI's Ubuntu for it).
     /// </summary>
     [TestMethod]
     [Timeout(120_000)]
@@ -24,7 +26,8 @@ public class CookieJarTests
         {
             for (var i = 0; !stop.IsCancellationRequested; i++)
             {
-                jar.SetCookies(site, $"c{worker}-{i % 200}=v{i}; path=/; secure");
+                jar.SetCookies(site, $"c{worker}-{i % 20}=v{i}; path=/; secure");
+                Thread.SpinWait(20_000);
             }
         })).ToArray();
 

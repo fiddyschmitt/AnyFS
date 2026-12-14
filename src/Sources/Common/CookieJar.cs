@@ -34,23 +34,37 @@ public static class CookieJar
     /// Every cookie of <paramref name="jar"/>, as they stand now. The jar's own <see cref="CookieContainer.GetAllCookies"/>
     /// reads each path's cookies without the lock a cookie is added under, so one a response sets meanwhile makes it throw
     /// ("Collection was modified"): a source that stopped while a request of it was ending failed to write its session
-    /// out, and to stop (CI, 14-Dec-2026). It is asked again then; a jar is seldom added to twice on end.
+    /// out, and to stop (CI, 14-Dec-2026). It is asked again then, for up to <see cref="AllWithin"/>: a jar is added to as
+    /// responses come, a few at a time, so the next asking finds it still. (One added to without a pause for that long,
+    /// which no session's is, fails as before.)
     /// </summary>
     public static IReadOnlyList<Cookie> All(CookieContainer jar)
     {
         ArgumentNullException.ThrowIfNull(jar);
+        var began = Environment.TickCount64;
         for (var tries = 1; ; tries++)
         {
             try
             {
                 return jar.GetAllCookies().Cast<Cookie>().ToList();
             }
-            catch (InvalidOperationException) when (tries < 1000)
+            catch (InvalidOperationException) when (Environment.TickCount64 - began < AllWithin.TotalMilliseconds)
             {
-                Thread.Yield();
+                // at once a few times, then with a moment between: whoever is adding gets on with it
+                if (tries <= 10)
+                {
+                    Thread.Yield();
+                }
+                else
+                {
+                    Thread.Sleep(1);
+                }
             }
         }
     }
+
+    /// <summary>How long <see cref="All"/> keeps asking a jar that is being added to.</summary>
+    internal static readonly TimeSpan AllWithin = TimeSpan.FromSeconds(10);
 
     /// <summary>The cookies of <paramref name="from"/> in place of all of <paramref name="into"/>'s: a new sign-in's, which those of before would only get in the way of.</summary>
     public static void Replace(CookieContainer into, CookieContainer from)
