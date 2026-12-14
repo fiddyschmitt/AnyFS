@@ -782,13 +782,24 @@ public class TeamsRestTests
                 "/v1/users/ME/conversations/48:notifications/messages" => Notifications,
                 "/v1/users/ME/conversations/48:saved/messages" => Saved,
                 "/v1/threads/19:general" => Thread,
+
+                // a thread's roster as the sandbox's chat service pages it: a next link while there are more; the second page's
+                // names a member again and links off the chat service
+                "/v1/threads/19:general/members" when uri.Query.Contains("continuationToken=more", StringComparison.Ordinal) => """
+                    {"totalMemberCount":12,"members":[{"id":"8:orgid:jane","type":"ThreadMember","role":"User"},{"id":"28:polly","type":"ThreadMember","role":"User"}],
+                     "rosterVersion":1,"nextLink":"https://elsewhere.test/v1/threads/19:general/members?stolen=1","isDeleted":false}
+                    """,
+                "/v1/threads/19:general/members" => """
+                    {"totalMemberCount":12,"members":[{"id":"8:orgid:me","type":"ThreadMember","role":"Admin","capabilities":["kickMember"]},{"id":"8:orgid:jane","type":"ThreadMember","role":"User"},{"id":"","role":"User"}],
+                     "rosterVersion":1,"nextLink":"https://chat.test/v1/threads/19:general/members?pageSize=2&continuationToken=more","isDeleted":false}
+                    """,
                 "/v1/threads/19:odd" => """{"properties":{"sharepointSiteUrl":"https://evil.example/sites/x","channelDocsFolderRelativeUrl":"/sites/x/Shared Documents/Odd"},"rosterSummary":{"memberCount":"3"}}""",
 
                 // the middle tier's people, as the sandbox's lookup answers (userType, type, tenantName)
                 "/beta/users/fetchShortProfile" => """
-                    [{"mri":"8:orgid:jane","displayName":"Jane Doe","userType":"Member","type":"ADUser","tenantName":"Contoso"},
-                     {"mri":"8:orgid:ann","displayName":"Ann Lee","userType":"Guest","type":"ADUser","tenantName":"Contoso"},
-                     {"mri":"28:polly","displayName":"Polly","type":"BOT","accountEnabled":true},
+                    [{"mri":"8:orgid:jane","displayName":"Jane Doe","userType":"Member","type":"ADUser","tenantName":"Contoso","email":"jane@contoso.com","userPrincipalName":"jdoe@contoso.com","jobTitle":"Engineer","department":"Platform"},
+                     {"mri":"8:orgid:ann","displayName":"Ann Lee","userType":"Guest","type":"ADUser","tenantName":"Contoso","userPrincipalName":"ann@fabrikam.com","jobTitle":""},
+                     {"mri":"28:polly","displayName":"Polly","type":"BOT","accountEnabled":true,"userPrincipalName":"28:polly"},
                      {"mri":"8:orgid:kim","displayName":"Kim Park","userType":"Member","type":"ADUser","tenantName":"Fabrikam"}]
                     """,
                 _ => null,
@@ -937,6 +948,28 @@ public class TeamsRestTests
         Assert.IsTrue(people["8:orgid:ann"].Guest);
         Assert.AreEqual((true, null), (people["28:polly"].Bot, people["28:polly"].Organisation));
         Assert.AreEqual("Fabrikam", people["8:orgid:kim"].Organisation);
+
+        // and what else it tells of each: an email (a sign-in name that is one will do; a bot's is its mri), a job title, a department
+        Assert.AreEqual(("jane@contoso.com", "Engineer", "Platform"), (people["8:orgid:jane"].Email, people["8:orgid:jane"].JobTitle, people["8:orgid:jane"].Department));
+        Assert.AreEqual(("ann@fabrikam.com", null, null), (people["8:orgid:ann"].Email, people["8:orgid:ann"].JobTitle, people["8:orgid:ann"].Department));
+        Assert.IsNull(people["28:polly"].Email);
+        Assert.IsNull(people["8:orgid:kim"].Email);
+    }
+
+    [TestMethod]
+    public async Task ARostersPagesAreFollowedOnTheChatServicesOwnHostAndNoFurther()
+    {
+        var service = new Feeds();
+        await using var rest = new TeamsRest(new Uri("https://teams.test"), (_, _, _) => Task.FromResult("token"), concurrency: 2, NullLogger.Instance, service);
+        var roster = await rest.RosterAsync("19:general", CancellationToken.None);
+        Assert.IsNotNull(roster);
+        Assert.AreEqual(12, roster.Total, "how many the service says there are");
+        CollectionAssert.AreEqual(new[] { ("8:orgid:me", true), ("8:orgid:jane", false), ("28:polly", false) }, roster.Members.Select(m => (m.Mri, m.Owner)).ToArray(),
+            "both pages, each member once; an owner is the thread's Admin");
+        Assert.IsFalse(service.Asked.Any(a => a.Contains("stolen", StringComparison.Ordinal)), "a link to another host is not followed");
+
+        // a thread the chat service does not answer for
+        Assert.IsNull(await rest.RosterAsync("19:none", CancellationToken.None));
     }
 
     /// <summary>Teams' media service, named by the authz call with the skype token it hands out: a recording of 100 bytes, read in ranges.</summary>

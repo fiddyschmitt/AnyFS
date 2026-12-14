@@ -110,7 +110,7 @@ public sealed class TeamsSettings
     public bool ChannelMessages { get; set; } = true;
 
     [Setting("Chats", Order = 6,
-        Hint = "Your 1:1, group and meeting chats, each a Markdown file: who is in it (guests, bots and other organisations' people marked), who started it and when, its pinned messages, then the whole conversation back to its start, with its shared files and images. A long chat's latest 2,000 messages are read when it is opened and the rest behind it, its chat.md filling in as they are read.")]
+        Hint = "Your 1:1, group and meeting chats, each a Markdown file: who is in it (with their email; guests, bots and other organisations' people marked), who started it and when, its pinned messages, then the whole conversation back to its start, with its shared files and images. A long chat's latest 2,000 messages are read when it is opened and the rest behind it, its chat.md filling in as they are read.")]
     public bool Chats { get; set; } = true;
 
     [Setting("Files", Order = 7,
@@ -131,32 +131,36 @@ public sealed class TeamsSettings
         Hint = "In each meeting's chat: meeting.md (each time it was held: when, what for, who organised it, who came and for how long) and a recordings folder with its recordings, played from Teams' own media service as they are read (a recording runs to hundreds of megabytes; nothing is copied until it is opened).")]
     public bool Meetings { get; set; } = true;
 
-    [Setting("Cloud", Advanced = true, Order = 11, Kind = SettingKind.Choice,
+    [Setting("Members", Order = 11,
+        Hint = "In each team's team.md, and in a private or shared channel's channel.md: who is in it, each with their role (owner, member, guest, bot) and the email, job title and department Teams tells of them. A large team's list takes a request for every hundred members, once a day.")]
+    public bool Members { get; set; } = true;
+
+    [Setting("Cloud", Advanced = true, Order = 12, Kind = SettingKind.Choice,
         Choices = [AutomaticCloud, "Microsoft 365 (global)", "US Gov (GCC High)", "US Gov (DoD)"],
         Hint = "Which Microsoft cloud the account is in: the US Government clouds have Teams hosts of their own. Automatic finds it from the account's domain, from what Microsoft publishes for every organisation (no sign-in needed), at each start, and keeps the last answer for a start that cannot look it up. Choose one to set it yourself.")]
     public string Cloud { get; set; } = AutomaticCloud;
 
-    [Setting("Browser", Advanced = true, Order = 12, Kind = SettingKind.FilePath,
+    [Setting("Browser", Advanced = true, Order = 13, Kind = SettingKind.FilePath,
         Hint = "The Edge, Chrome, Chromium or Firefox to open for the web session's sign-in. Leave empty to find one automatically: Edge, Chrome or Chromium, and Firefox (through its WebDriver) where an organisation's policy keeps AnyFS out of those. AnyFS opens it with a profile of its own, never your everyday browser's.")]
     public string? BrowserPath { get; set; }
 
-    [Setting("Conversations active in the last (days)", Advanced = true, Order = 13,
+    [Setting("Conversations active in the last (days)", Advanced = true, Order = 14,
         Hint = "Chats and channel posts whose last message is older than this are left out, and a conversation is read back no further than this (a busy account has thousands). 0 shows everything, back to each conversation's start.")]
     public int WithinDays { get; set; }
 
-    [Setting("Use Teams' answers for (seconds)", Advanced = true, Order = 14,
+    [Setting("Use Teams' answers for (seconds)", Advanced = true, Order = 15,
         Hint = "How long an answer from Teams about something that changes (the teams and chats, a conversation's messages) is used again before it is asked for again, as a file is opened or a folder not kept yet is listed. It checks no kept folder for changes: the walks do that (below). 0 asks every time, and keeps no folder listings.")]
     public int RefreshSeconds { get; set; } = 60;
 
-    [Setting(KeptListings.KeepSetting, Advanced = true, Order = 15,
+    [Setting(KeptListings.KeepSetting, Advanced = true, Order = 16,
         Hint = "Answer from what AnyFS last saw of each folder, so folders open at once and going through them again asks nothing of Teams; a change, a new message among them, shows after the next walk (below). A folder that could not be listed shows empty until then. The walks go through the teams, channels and chats from the start. Off: each folder is asked for as it is opened.")]
     public bool KeepListings { get; set; } = true;
 
-    [Setting(KeptListings.WalkSetting, Advanced = true, Order = 16,
+    [Setting(KeptListings.WalkSetting, Advanced = true, Order = 17,
         Hint = "With folder listings kept: how long after one walk the next begins. The walks are what checks kept folders for changes, so this is how long a new message can take to show. 0 walks once, at the start. A walk goes through the teams, channels and chats and reads the conversations that have changed since the last (Teams says which); it may have all of 'Requests at a time' (below) open at once, and any browsing meanwhile shares them. Once a day it reads everything, so edits and reactions on older messages show by then.")]
     public int WalkMinutes { get; set; } = 30;
 
-    [Setting("Requests at a time", Advanced = true, Order = 17, Hint = "How many requests AnyFS has open with Teams at once. The files are SharePoint's, which is asked 600 requests a minute at most whatever this says, within what Microsoft allows an account.")]
+    [Setting("Requests at a time", Advanced = true, Order = 18, Hint = "How many requests AnyFS has open with Teams at once. The files are SharePoint's, which is asked 600 requests a minute at most whatever this says, within what Microsoft allows an account.")]
     public int Concurrency { get; set; } = 8;
 
     internal TeamsSignIn EffectiveSignIn => TeamsSignIn.WebSession;
@@ -175,7 +179,7 @@ public sealed class TeamsSettings
     internal string AccountHint => Account.Trim();
 
     /// <summary>The settings that shape the tree, as one string: listings saved under another are not read back.</summary>
-    internal string Shape => $"{ChannelMessages}|{Chats}|{Files}|{Groups}|{CallsAndActivity}|{Meetings}|{WithinDays}";
+    internal string Shape => $"{ChannelMessages}|{Chats}|{Files}|{Groups}|{CallsAndActivity}|{Meetings}|{Members}|{WithinDays}";
 
     internal bool Keeps => KeepListings && RefreshSeconds > 0;
 

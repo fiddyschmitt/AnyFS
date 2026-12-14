@@ -156,6 +156,21 @@ internal sealed record ChannelInfo(string Id, string DisplayName, bool IsGeneral
 /// </summary>
 internal sealed record ThreadDetails(string? SiteUrl, string? FolderPath, int? Members, int? Owners, int? External, int? Bots);
 
+/// <summary>
+/// Who is in a conversation (the chat service's <c>/v1/threads/{id}/members</c>: a team's, by its own thread, or a private
+/// or shared channel's): each by mri, with whether an owner; and how many the service says there are in all.
+/// </summary>
+internal sealed record Roster(IReadOnlyList<RosterMember> Members, int? Total);
+
+/// <summary>One of a roster: an owner where the thread's role for it is Admin.</summary>
+internal sealed record RosterMember(string Mri, bool Owner);
+
+/// <summary>A member as team.md and channel.md list one: by name (the account marked), what it is there (Owner, Member, Guest, Bot), and what Teams tells of the person.</summary>
+internal sealed record MemberRow(string Name, string Role, string? Email, string? JobTitle, string? Department);
+
+/// <summary>A conversation's members for its Markdown: the rows, and how many there are in all where the service listed fewer.</summary>
+internal sealed record MemberList(IReadOnlyList<MemberRow> Rows, int? Total);
+
 /// <summary>A team's SharePoint site and the server-relative path of its default library (<c>/sites/x/Shared Documents</c>).</summary>
 internal sealed record TeamSite(string Url, string LibraryPath);
 
@@ -295,6 +310,13 @@ internal sealed record Person(string Mri, string DisplayName)
 
     /// <summary>Their organisation's name (<c>tenantName</c>).</summary>
     public string? Organisation { get; init; }
+
+    /// <summary>Their email address (<c>email</c>, else <c>mail</c>, else a sign-in name that is one); null for a bot.</summary>
+    public string? Email { get; init; }
+
+    public string? JobTitle { get; init; }
+
+    public string? Department { get; init; }
 }
 
 /// <summary>What chat.md says of its chat above the messages (spec 7.9).</summary>

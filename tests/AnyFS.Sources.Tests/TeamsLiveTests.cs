@@ -133,6 +133,11 @@ public class TeamsLiveTests
         StringAssert.Contains(team, "- Site: https://");
         StringAssert.Contains(team, "| General | Standard (General) |");
 
+        // who is in it, from the chat service's roster of the team's thread and the people lookup: the tester its owner, its bots
+        StringAssert.Contains(team, "\n## Members\n\n| Name | Role | Email | Job title | Department |\n|---|---|---|---|---|\n");
+        Assert.IsTrue(team.Contains($"| AnyFS tester (you) | Owner | {account} |", StringComparison.OrdinalIgnoreCase), team);
+        StringAssert.Contains(team, " | Bot |  |  |  |\n");
+
         var channel = await TextAsync(source, "AnyFS Lab/General/channel.md");
         StringAssert.StartsWith(channel, "https://teams.microsoft.com/l/channel/");
         StringAssert.Contains(channel, "/General?groupId=");

@@ -96,10 +96,24 @@ internal sealed class FakeTeams : ITeamsApi
     private readonly Dictionary<string, Person> _kinds = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>A person the people lookup names: a guest, a bot, of an organisation (the middle tier's userType, type, tenantName).</summary>
-    public void AddPerson(string mri, string displayName, bool guest = false, bool bot = false, string? organisation = null)
+    public void AddPerson(string mri, string displayName, bool guest = false, bool bot = false, string? organisation = null, string? email = null, string? jobTitle = null, string? department = null)
     {
         _people[mri] = displayName;
-        _kinds[mri] = new Person(mri, displayName) { Guest = guest, Bot = bot, Organisation = organisation };
+        _kinds[mri] = new Person(mri, displayName) { Guest = guest, Bot = bot, Organisation = organisation, Email = email, JobTitle = jobTitle, Department = department };
+    }
+
+    /// <summary>Who is in a thread (a team's, or a private or shared channel's), by its id; one not here is not answered for.</summary>
+    public Dictionary<string, Roster> Rosters { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>How many rosters have been asked for.</summary>
+    public int RosterCalls => _rosterCalls;
+
+    private int _rosterCalls;
+
+    public Task<Roster?> RosterAsync(string threadId, CancellationToken ct)
+    {
+        Interlocked.Increment(ref _rosterCalls);
+        return Task.FromResult(Rosters.TryGetValue(threadId, out var roster) ? roster : null);
     }
 
     /// <summary>The mris the people lookup was asked about, in order.</summary>

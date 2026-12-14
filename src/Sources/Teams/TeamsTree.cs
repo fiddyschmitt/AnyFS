@@ -187,7 +187,8 @@ internal sealed class TeamFolder(TeamInfo team, string name) : TmFolder(name)
         var names = TeamsNames.Unique(Team.Channels.Select(c => c.DisplayName).ToList(), [DetailsFile]);
         var children = Team.Channels.Select((c, i) => (TmNode)new ChannelFolder(Team, c, names[i])).ToList();
         var general = await source.TeamDetailsAsync(Team, ct).ConfigureAwait(false);
-        children.Add(new MarkdownFile(DetailsFile, TeamsText.Team(Team, general, TeamsLinks.Team(source.LinkHost, Team)), null));
+        var members = await source.MembersAsync(Team.Id, ct).ConfigureAwait(false);
+        children.Add(new MarkdownFile(DetailsFile, TeamsText.Team(Team, general, TeamsLinks.Team(source.LinkHost, Team), members), null));
         return children;
     }
 }
@@ -222,7 +223,10 @@ internal sealed class ChannelFolder(TeamInfo team, ChannelInfo channel, string n
         }
 
         var details = await source.ThreadDetailsAsync(Channel.Id, ct).ConfigureAwait(false);
-        children.Add(new MarkdownFile("channel.md", TeamsText.Channel(Channel, Team, details, source.NameOf, TeamsLinks.Channel(source.LinkHost, Team, Channel)), Channel.Created));
+
+        // a private or shared channel has members of its own; any other's are its team's, in team.md
+        var members = Channel.IsPrivate || Channel.Shared ? await source.MembersAsync(Channel.Id, ct).ConfigureAwait(false) : null;
+        children.Add(new MarkdownFile("channel.md", TeamsText.Channel(Channel, Team, details, source.NameOf, TeamsLinks.Channel(source.LinkHost, Team, Channel), members), Channel.Created));
         return children;
     }
 }

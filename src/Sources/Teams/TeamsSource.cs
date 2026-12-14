@@ -698,6 +698,11 @@ public sealed partial class TeamsSource : SourceBase, ICountable
             : person.Guest ? "guest"
             : person.Organisation is { } organisation && home is not null && !organisation.Equals(home, StringComparison.OrdinalIgnoreCase) ? organisation
             : null;
+        if (person?.Email is { } email)
+        {
+            name = $"{name} <{email}>";
+        }
+
         return note is null ? name : $"{name} ({note})";
     }
 
@@ -1058,6 +1063,54 @@ public sealed partial class TeamsSource : SourceBase, ICountable
             return team;
         }, ct).ConfigureAwait(false);
         return team.Channels.FirstOrDefault(c => c.IsGeneral) is { } general ? await ThreadDetailsAsync(general.Id, ct).ConfigureAwait(false) : null;
+    }
+
+    /// <summary>
+    /// Who is in a conversation, for team.md (the team's own thread) and a private or shared channel's channel.md: the
+    /// chat service's roster, kept a day, each member named and told of by the people lookup (a hundred a call): the
+    /// account first among the owners, then owners, members, guests and bots, each by name. Null with Members off, or
+    /// where the chat service does not answer for the thread (the count stays, as before).
+    /// </summary>
+    internal async Task<MemberList?> MembersAsync(string threadId, CancellationToken ct)
+    {
+        if (!_settings.Members)
+        {
+            return null;
+        }
+
+        var roster = (await Cache.GetAsync($"roster:{threadId}", ReadWholeEvery, async c =>
+        {
+            try
+            {
+                var read = await Api.RosterAsync(threadId, c).ConfigureAwait(false);
+                if (read is not null)
+                {
+                    await LearnPeopleAsync(read.Members.Select(m => m.Mri), "its members show as ids", c).ConfigureAwait(false);
+                }
+
+                return new[] { read };
+            }
+            catch (VfsException ex)
+            {
+                Logger.LogInformation("teams: a roster could not be read ({Error})", ex.Message);
+                return new Roster?[] { null };
+            }
+        }, ct).ConfigureAwait(false))[0];
+        if (roster is null)
+        {
+            return null;
+        }
+
+        var rows = roster.Members.Select(m =>
+        {
+            _people.TryGetValue(m.Mri, out var person);
+            var bot = person?.Bot == true || m.Mri.StartsWith("28:", StringComparison.Ordinal);
+            var rank = bot ? 3 : person?.Guest == true ? 2 : m.Owner ? 0 : 1;
+            var me = IsMe(m.Mri);
+            return (Rank: rank, Me: me, Row: new MemberRow(NameOf(m.Mri) + (me ? " (you)" : ""), rank switch { 0 => "Owner", 1 => "Member", 2 => "Guest", _ => "Bot" },
+                person?.Email, person?.JobTitle, person?.Department));
+        }).OrderBy(m => m.Rank).ThenBy(m => m.Me ? 0 : 1).ThenBy(m => m.Row.Name, StringComparer.OrdinalIgnoreCase).Select(m => m.Row).ToList();
+        return new MemberList(rows, roster.Total is { } total && total > rows.Count ? total : null);
     }
 
     /// <summary>

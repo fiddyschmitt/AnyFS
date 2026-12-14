@@ -46,6 +46,12 @@ internal interface ITeamsApi : IAsyncDisposable
     Task<ThreadDetails?> ThreadDetailsAsync(string threadId, CancellationToken ct);
 
     /// <summary>
+    /// Who is in a conversation, every one (the chat service's roster of its thread: a team's by the team's own id, a private
+    /// or shared channel's by the channel's); null where it does not answer.
+    /// </summary>
+    Task<Roster?> RosterAsync(string threadId, CancellationToken ct);
+
+    /// <summary>
     /// Where a channel's files are: its site and the folder's path within the site's default library. As the channel's
     /// thread names them (<paramref name="thread"/>: a private or shared channel keeps its files in a site of its own);
     /// else the channel's <see cref="ChannelInfo.FilesPath"/> where Teams gives one, else the channel's name in its team's

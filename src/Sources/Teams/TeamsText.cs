@@ -26,7 +26,7 @@ internal static class TeamsText
     /// Bumped when what the Markdown files hold, or what the tree's folders are named, changes: the sizes in the listings
     /// a run before saved would no longer be the files', so they are not read back.
     /// </summary>
-    public const int Format = 1;
+    public const int Format = 2;
 
 
     // a message's Markdown body, by the message itself: a fetched page's messages are reused for every naming and build
@@ -433,9 +433,10 @@ internal static class TeamsText
     /// <summary>
     /// <c>team.md</c>: a team's details: what it is for, who may join, its email, how many belong to it (its General channel's
     /// roster where the chat service gives it, as channel.md says: the aggregator's count leaves owners and bots out) and the
-    /// account's part, its site, and its channels; the address that opens it in Teams (where given) on the first line.
+    /// account's part, its site, its channels, and who is in it (<paramref name="members"/>, where read); the address that
+    /// opens it in Teams (where given) on the first line.
     /// </summary>
-    public static byte[] Team(TeamInfo team, ThreadDetails? general, string? link = null)
+    public static byte[] Team(TeamInfo team, ThreadDetails? general, string? link = null, MemberList? members = null)
     {
         var text = Start(link).Append("# ").Append(Clean(team.DisplayName)).Append("\n\n");
         if (team.Description is { } description)
@@ -466,15 +467,41 @@ internal static class TeamsText
             text.Append(CultureInfo.InvariantCulture, $"| {Cell(channel.DisplayName)} | {ChannelKind(channel)} | {Cell(channel.Description)} |\n");
         }
 
+        Members(text, members);
         return Encoding.UTF8.GetBytes(text.ToString());
     }
 
     /// <summary>
+    /// Who is in a team or a channel, as a table: each by name (the account marked), what it is there (Owner, Member, Guest,
+    /// Bot), and its email, job title and department where Teams tells them; said where Teams listed fewer than there are.
+    /// </summary>
+    private static void Members(StringBuilder text, MemberList? members)
+    {
+        if (members is null || members.Rows.Count == 0)
+        {
+            return;
+        }
+
+        text.Append("\n## Members\n\n");
+        if (members.Total is { } total)
+        {
+            text.Append(CultureInfo.InvariantCulture, $"Teams listed {members.Rows.Count:N0} of {total:N0}.\n\n");
+        }
+
+        text.Append("| Name | Role | Email | Job title | Department |\n|---|---|---|---|---|\n");
+        foreach (var member in members.Rows)
+        {
+            text.Append(CultureInfo.InvariantCulture, $"| {Cell(member.Name)} | {member.Role} | {Cell(member.Email)} | {Cell(member.JobTitle)} | {Cell(member.Department)} |\n");
+        }
+    }
+
+    /// <summary>
     /// <c>channel.md</c>: a channel's details: what it is for, its kind, when and by whom it was made, how many are in it,
-    /// where its files are, and its tabs (each website's address); the address that opens it in Teams (where given) on the
+    /// where its files are, its tabs (each website's address), and who is in it where it has members of its own
+    /// (<paramref name="members"/>: a private or shared channel's); the address that opens it in Teams (where given) on the
     /// first line.
     /// </summary>
-    public static byte[] Channel(ChannelInfo channel, TeamInfo team, ThreadDetails? details, Func<string?, string> nameOf, string? link = null)
+    public static byte[] Channel(ChannelInfo channel, TeamInfo team, ThreadDetails? details, Func<string?, string> nameOf, string? link = null, MemberList? members = null)
     {
         var text = Start(link).Append("# ").Append(Clean(channel.DisplayName)).Append("\n\nA channel of ").Append(Clean(team.DisplayName)).Append(".\n\n");
         if (channel.Description is { } description)
@@ -504,6 +531,7 @@ internal static class TeamsText
             }
         }
 
+        Members(text, members);
         return Encoding.UTF8.GetBytes(text.ToString());
     }
 

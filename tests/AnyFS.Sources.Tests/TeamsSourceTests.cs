@@ -1183,6 +1183,54 @@ public class TeamsSourceTests
     }
 
     [TestMethod]
+    public async Task TeamMdListsItsMembersAndAPrivateChannelsChannelMdItsOwn()
+    {
+        const string Ann = "8:orgid:00000000-0000-0000-0000-00000000ann";
+        const string Polly = "28:00000000-0000-0000-0000-00000000poly";
+        var fake = new FakeTeams();
+        fake.AddPerson(fake.Mri!, "AnyFS tester", email: "tester@contoso.com", jobTitle: "Engineer", department: "Platform");
+        fake.AddPerson(Jane, "Jane Doe", email: "jane@contoso.com");
+        fake.AddPerson(Ann, "Ann Lee", guest: true, email: "ann@fabrikam.com");
+        fake.AddPerson(Polly, "Polly | helper", bot: true);
+        var general = FakeTeams.Channel("General", general: true);
+        var design = FakeTeams.Channel("Design", priv: true);
+        var team = fake.AddTeam("AnyFS Lab", general, design);
+
+        // as the chat service lists them: in no order, the account among them; one the people lookup does not name; fewer than it counts
+        fake.Rosters[team.Id] = new Roster([new RosterMember(Polly, false), new RosterMember(Ann, false), new RosterMember(Jane, true), new RosterMember(fake.Mri!, true), new RosterMember(John, false)], 12);
+        fake.Rosters[design.Id] = new Roster([new RosterMember(Jane, true), new RosterMember(fake.Mri!, false)], 2);
+        await using (var source = await StartAsync(fake))
+        {
+            StringAssert.EndsWith(await TextAsync(source, "AnyFS Lab/team.md"),
+                "\n## Members\n\nTeams listed 5 of 12.\n\n| Name | Role | Email | Job title | Department |\n|---|---|---|---|---|\n"
+                + "| AnyFS tester (you) | Owner | tester@contoso.com | Engineer | Platform |\n"
+                + "| Jane Doe | Owner | jane@contoso.com |  |  |\n"
+                + "| 00000000-0000-0000-0000-0000000john | Member |  |  |  |\n"
+                + "| Ann Lee | Guest | ann@fabrikam.com |  |  |\n"
+                + "| Polly \\| helper | Bot |  |  |  |\n",
+                "owners first (the account before the others), then members, guests and bots, each by name");
+            StringAssert.EndsWith(await TextAsync(source, "AnyFS Lab/Design/channel.md"),
+                "\n## Members\n\n| Name | Role | Email | Job title | Department |\n|---|---|---|---|---|\n| Jane Doe | Owner | jane@contoso.com |  |  |\n| AnyFS tester (you) | Member | tester@contoso.com | Engineer | Platform |\n",
+                "a private channel's own members");
+            Assert.IsFalse((await TextAsync(source, "AnyFS Lab/General/channel.md")).Contains("## Members", StringComparison.Ordinal), "a standard channel's members are its team's");
+
+            // kept a day: listed again, not asked again
+            var asked = fake.RosterCalls;
+            Assert.AreEqual(2, asked);
+            await NamesAsync(source, "AnyFS Lab");
+            await NamesAsync(source, "AnyFS Lab/Design");
+            Assert.AreEqual(asked, fake.RosterCalls);
+        }
+
+        // off: no list, and none asked for
+        var before = fake.RosterCalls;
+        await using var off = await StartAsync(fake, s => s.Members = false);
+        Assert.IsFalse((await TextAsync(off, "AnyFS Lab/team.md")).Contains("## Members", StringComparison.Ordinal));
+        Assert.IsFalse((await TextAsync(off, "AnyFS Lab/Design/channel.md")).Contains("## Members", StringComparison.Ordinal));
+        Assert.AreEqual(before, fake.RosterCalls);
+    }
+
+    [TestMethod]
     public async Task APostAndAChatStartWithTheAddressThatOpensThemInTeams()
     {
         var fake = Seed();
@@ -1211,10 +1259,10 @@ public class TeamsSourceTests
         const string Kim = "8:orgid:00000000-0000-0000-0000-00000000kim";
         var fake = new FakeTeams();
         fake.AddPerson(fake.Mri!, "AnyFS tester", organisation: "Contoso");
-        fake.AddPerson(Jane, "Jane Doe", organisation: "Contoso");
+        fake.AddPerson(Jane, "Jane Doe", organisation: "Contoso", email: "jane@contoso.com", jobTitle: "Engineer");
         fake.AddPerson(Ann, "Ann Lee", guest: true, organisation: "Contoso");
         fake.AddPerson(Polly, "Polly", bot: true);
-        fake.AddPerson(Kim, "Kim Park", organisation: "Fabrikam");
+        fake.AddPerson(Kim, "Kim Park", organisation: "Fabrikam", email: "kim@fabrikam.com");
         var chat = fake.AddChat(ChatKind.Group, "Project Axle", [fake.Mri!, Jane, Ann, Polly, Kim], When);
         fake.Post(chat.Id, Jane, "Jane Doe", "<p>Agenda for Monday</p><p>and more</p>", When, pinned: true);
         var plan = fake.Post(chat.Id, Kim, "Kim Park", "<p>The plan</p>", When.AddMinutes(5));
@@ -1228,7 +1276,7 @@ public class TeamsSourceTests
         await using var source = await StartAsync(fake);
 
         StringAssert.Contains(await TextAsync(source, "Chats/Project Axle/chat.md"),
-            $"/conversations\n\n# Project Axle\n\n- Kind: Group chat\n- Members (5): you, Ann Lee (guest), Jane Doe, Kim Park (Fabrikam), Polly (bot)\n"
+            $"/conversations\n\n# Project Axle\n\n- Kind: Group chat\n- Members (5): you, Ann Lee (guest), Jane Doe <jane@contoso.com>, Kim Park <kim@fabrikam.com> (Fabrikam), Polly (bot)\n"
             + $"- Started: {Local(When.AddDays(-2))} by Jane Doe\n- With people from other organisations\n- Muted\n"
             + $"- Pinned:\n  - Jane Doe, {Local(When)}: Agenda for Monday\n  - Kim Park, {Local(When.AddMinutes(5))}: The plan\n\n**Jane Doe**");
 

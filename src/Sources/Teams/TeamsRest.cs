@@ -377,6 +377,51 @@ internal sealed class TeamsRest(Uri teamsApiHost, Func<TeamsService, string?, Ca
         }
     }
 
+    /// <summary>
+    /// A thread's roster as the sandbox's chat service gives it (December 2026): <c>members</c>, each an <c>id</c> (an mri)
+    /// and a <c>role</c> (Admin for an owner), <c>totalMemberCount</c>, and a <c>nextLink</c> where there are more, followed
+    /// while it stays on the chat service's own host. (The thread itself, <see cref="ThreadDetailsAsync"/>, lists the
+    /// account alone.)
+    /// </summary>
+    public async Task<Roster?> RosterAsync(string threadId, CancellationToken ct)
+    {
+        var services = await DiscoverAsync(ct).ConfigureAwait(false);
+        var members = new Dictionary<string, RosterMember>(StringComparer.OrdinalIgnoreCase);
+        int? total = null;
+        string? next = $"{services.ChatService}/v1/threads/{Uri.EscapeDataString(threadId)}/members";
+        try
+        {
+            while (next is not null)
+            {
+                using var doc = await GetAsync(next, TeamsService.ChatService, ct).ConfigureAwait(false);
+                var before = members.Count;
+                foreach (var member in Arr(doc.RootElement, "members"))
+                {
+                    if (Str(member, "id") is { Length: > 0 } mri)
+                    {
+                        members.TryAdd(mri, new RosterMember(mri, string.Equals(Str(member, "role"), "Admin", StringComparison.OrdinalIgnoreCase)));
+                    }
+                }
+
+                total ??= Int(doc.RootElement, "totalMemberCount") is > 0 and var count ? count : null;
+
+                // a page with no one new ends it, whatever it links to
+                var link = NullIfEmpty(Str(doc.RootElement, "nextLink"));
+                next = link is not null && members.Count > before && SameHost(link, services.ChatService) ? link : null;
+            }
+        }
+        catch (VfsException ex) when (ex.Error is VfsError.NotFound or VfsError.AccessDenied)
+        {
+            return null;
+        }
+
+        return new Roster(members.Values.ToList(), total);
+    }
+
+    private static bool SameHost(string url, string service)
+        => Uri.TryCreate(url, UriKind.Absolute, out var a) && Uri.TryCreate(service, UriKind.Absolute, out var b)
+            && a.Scheme == Uri.UriSchemeHttps && a.Host.Equals(b.Host, StringComparison.OrdinalIgnoreCase);
+
     public async Task<MessagePage> MessagesAsync(string threadId, int max, CancellationToken ct)
     {
         var services = await DiscoverAsync(ct).ConfigureAwait(false);
@@ -410,6 +455,11 @@ internal sealed class TeamsRest(Uri teamsApiHost, Func<TeamsService, string?, Ca
                     Guest = string.Equals(Str(p, "userType"), "Guest", StringComparison.OrdinalIgnoreCase),
                     Bot = string.Equals(Str(p, "type"), "BOT", StringComparison.OrdinalIgnoreCase),
                     Organisation = NullIfEmpty(Str(p, "tenantName")),
+
+                    // an address: a bot's sign-in name is its mri
+                    Email = new[] { Str(p, "email"), Str(p, "mail"), Str(p, "userPrincipalName") }.FirstOrDefault(a => a is not null && a.Contains('@', StringComparison.Ordinal) && !a.Contains(':', StringComparison.Ordinal)),
+                    JobTitle = NullIfEmpty(Str(p, "jobTitle")?.Trim()),
+                    Department = NullIfEmpty(Str(p, "department")?.Trim()),
                 });
             }
         }
