@@ -30,11 +30,33 @@ public static class CookieJar
         }
     }
 
+    /// <summary>
+    /// Every cookie of <paramref name="jar"/>, as they stand now. The jar's own <see cref="CookieContainer.GetAllCookies"/>
+    /// reads each path's cookies without the lock a cookie is added under, so one a response sets meanwhile makes it throw
+    /// ("Collection was modified"): a source that stopped while a request of it was ending failed to write its session
+    /// out, and to stop (CI, 14-Dec-2026). It is asked again then; a jar is seldom added to twice on end.
+    /// </summary>
+    public static IReadOnlyList<Cookie> All(CookieContainer jar)
+    {
+        ArgumentNullException.ThrowIfNull(jar);
+        for (var tries = 1; ; tries++)
+        {
+            try
+            {
+                return jar.GetAllCookies().Cast<Cookie>().ToList();
+            }
+            catch (InvalidOperationException) when (tries < 1000)
+            {
+                Thread.Yield();
+            }
+        }
+    }
+
     /// <summary>The cookies of <paramref name="from"/> in place of all of <paramref name="into"/>'s: a new sign-in's, which those of before would only get in the way of.</summary>
     public static void Replace(CookieContainer into, CookieContainer from)
     {
         Clear(into);
-        foreach (Cookie c in from.GetAllCookies())
+        foreach (var c in All(from))
         {
             try
             {
@@ -50,7 +72,7 @@ public static class CookieJar
     /// <summary>Every cookie of <paramref name="jar"/> gone (expired).</summary>
     public static void Clear(CookieContainer jar)
     {
-        foreach (Cookie old in jar.GetAllCookies())
+        foreach (var old in All(jar))
         {
             old.Expired = true;
         }
@@ -63,7 +85,7 @@ public static class CookieJar
         using (var json = new Utf8JsonWriter(buffer))
         {
             json.WriteStartArray();
-            foreach (Cookie c in jar.GetAllCookies())
+            foreach (var c in All(jar))
             {
                 if (c.Expired)
                 {
